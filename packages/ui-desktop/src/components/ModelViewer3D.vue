@@ -14,13 +14,15 @@ interface Props {
   mtlData: string | null;
   textureMap: Record<string, string> | null;
   textureMappingMode?: 'strict' | 'heuristic';
+  showWireframe?: boolean; // [WIRE-TOGGLE1]
 }
 
 const props = withDefaults(defineProps<Props>(), {
   meshData: null,
   mtlData: null,
   textureMap: () => null,
-  textureMappingMode: 'heuristic'
+  textureMappingMode: 'heuristic',
+  showWireframe: false
 });
 
 const containerRef = ref<HTMLDivElement | null>(null);
@@ -31,6 +33,84 @@ let renderer: THREE.WebGLRenderer;
 let controls: OrbitControls;
 let animationFrameId: number;
 let currentModel: THREE.Group | null = null;
+
+// [HOVER-3D1]
+let hoverMesh: THREE.Mesh | null = null;
+let pickMeshes: THREE.Mesh[] = [];
+const hoverRay = new THREE.Raycaster();
+const hoverPointer = new THREE.Vector2();
+
+function clearHover3D() {
+  if (hoverMesh) hoverMesh.visible = false;
+}
+
+function moveHover3D(event: PointerEvent) {
+  if (!currentModel || !hoverMesh || event.buttons !== 0) {
+    clearHover3D();
+    return;
+  }
+
+  const rect = renderer.domElement.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+
+  hoverPointer.set(
+    ((event.clientX - rect.left) / rect.width) * 2 - 1,
+    -((event.clientY - rect.top) / rect.height) * 2 + 1
+  );
+
+  scene.updateMatrixWorld(true);
+  camera.updateMatrixWorld(true);
+  hoverRay.setFromCamera(hoverPointer, camera);
+
+  const hit = hoverRay.intersectObjects(pickMeshes, false)[0];
+  if (!hit || !hit.face) {
+    clearHover3D();
+    return;
+  }
+
+  const mesh = hit.object as THREE.Mesh;
+  const position = mesh.geometry.getAttribute('position');
+  const points = new Float32Array(9);
+
+  [hit.face.a, hit.face.b, hit.face.c].forEach((index, i) => {
+    const v = new THREE.Vector3()
+      .fromBufferAttribute(position, index)
+      .applyMatrix4(mesh.matrixWorld);
+    points.set([v.x, v.y, v.z], i * 3);
+  });
+
+  hoverMesh.geometry.setAttribute(
+    'position', new THREE.BufferAttribute(points, 3)
+  );
+  hoverMesh.geometry.computeBoundingSphere();
+  hoverMesh.visible = true;
+}
+
+function addWire3D(model: THREE.Group) {
+  pickMeshes = [];
+
+  model.traverse(child => {
+    if ((child as THREE.Mesh).isMesh) {
+      pickMeshes.push(child as THREE.Mesh);
+    }
+  });
+
+  for (const mesh of pickMeshes) {
+    const wire = new THREE.LineSegments(
+      new THREE.WireframeGeometry(mesh.geometry),
+      new THREE.LineBasicMaterial({
+        color: 0x202020,
+        transparent: true,
+        opacity: 0.45,
+        depthWrite: false
+      })
+    );
+    wire.raycast = () => {};
+    wire.userData.pepaWire = true;
+    wire.visible = props.showWireframe;
+    mesh.add(wire);
+  }
+}
 
 const init = () => {
   if (!containerRef.value) return;
@@ -49,6 +129,27 @@ const init = () => {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
   containerRef.value.appendChild(renderer.domElement);
+
+  hoverMesh = new THREE.Mesh(
+    new THREE.BufferGeometry(),
+    new THREE.MeshBasicMaterial({
+      color: 0xffb020,
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2
+    })
+  );
+  hoverMesh.visible = false;
+  hoverMesh.renderOrder = 10;
+  scene.add(hoverMesh);
+
+  renderer.domElement.addEventListener('pointermove', moveHover3D);
+  renderer.domElement.addEventListener('pointerleave', clearHover3D);
+  renderer.domElement.addEventListener('pointerdown', clearHover3D);
 
   controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
@@ -81,6 +182,15 @@ const animate = () => {
 };
 
 const disposeModel = (obj: THREE.Object3D) => {
+  obj.traverse(child => {
+    if ((child as THREE.LineSegments).isLineSegments) {
+      const line = child as THREE.LineSegments;
+      line.geometry.dispose();
+      const materials = Array.isArray(line.material)
+        ? line.material : [line.material];
+      materials.forEach(material => material.dispose());
+    }
+  });
   obj.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {
       const mesh = child as THREE.Mesh;
@@ -94,6 +204,8 @@ const disposeModel = (obj: THREE.Object3D) => {
   });
 };
 const loadModel = async (objText: string, mtlText: string | null, texMap: Record<string, string> | null) => {
+  clearHover3D();
+  pickMeshes = [];
   if (currentModel) {
     scene.remove(currentModel);
     disposeModel(currentModel);
@@ -209,6 +321,21 @@ const loadModel = async (objText: string, mtlText: string | null, texMap: Record
 
   // Wait for all textures to load before adding model to scene
   await Promise.all(texturePromises);
+  { // [TEX-3D] диагностика: какие материалы получили текстуру
+    const assigned: string[] = [];
+    const missed: string[] = [];
+    let meshCount = 0;
+    parsedObj.traverse((child: any) => {
+      if ((child as any).isMesh) {
+        meshCount++;
+        const mm: any = (child as any).material;
+        const nm = Array.isArray(mm) ? mm.map((x: any) => (x && x.name) || '(anon)').join('+') : ((mm && mm.name) || '(без имени)');
+        const hasMap = Array.isArray(mm) ? mm.some((x: any) => x && x.map) : !!(mm && mm.map);
+        (hasMap ? assigned : missed).push(nm);
+      }
+    });
+    console.log('[TEX-3D] мешей: ' + meshCount + ' | с текстурой: ' + JSON.stringify(assigned) + ' | БЕЗ текстуры: ' + JSON.stringify(missed) + ' | ключи texMap: ' + JSON.stringify(texMap ? Object.keys(texMap) : []));
+  }
 
   const box = new THREE.Box3().setFromObject(parsedObj);
   const center = box.getCenter(new THREE.Vector3());
@@ -221,6 +348,7 @@ const loadModel = async (objText: string, mtlText: string | null, texMap: Record
   parsedObj.position.z -= center.z * scale;
   parsedObj.position.y -= box.min.y * scale;
 
+  addWire3D(parsedObj);
   scene.add(parsedObj);
   currentModel = parsedObj;
 
@@ -228,6 +356,12 @@ const loadModel = async (objText: string, mtlText: string | null, texMap: Record
   camera.position.set(0, (size.y * scale) / 2, 15);
   controls.update();
 };;
+
+watch(() => props.showWireframe, visible => {
+  currentModel?.traverse(child => {
+    if (child.userData.pepaWire) child.visible = visible;
+  });
+});
 
 const handleResize = () => {
   if (!containerRef.value) return;
@@ -239,6 +373,7 @@ const handleResize = () => {
 };
 
 watch([() => props.meshData, () => props.mtlData, () => props.textureMap], () => { if (props.meshData) { loadModel(props.meshData, props.mtlData, props.textureMap); } });
+  watch(() => Object.keys(props.textureMap || {}).length, () => { if (props.meshData) { loadModel(props.meshData, props.mtlData, props.textureMap); } }); // [TEX-R2] перезапуск, когда текстуры дозаполнились
 
 onMounted(() => {
   init();
@@ -252,6 +387,18 @@ onUnmounted(() => {
   window.removeEventListener('resize', handleResize);
   if (animationFrameId) cancelAnimationFrame(animationFrameId);
   if (currentModel) disposeModel(currentModel);
-  if (renderer) renderer.dispose();
+  controls?.dispose();
+
+  if (hoverMesh) {
+    hoverMesh.geometry.dispose();
+    (hoverMesh.material as THREE.Material).dispose();
+  }
+
+  if (renderer) {
+    renderer.domElement.removeEventListener('pointermove', moveHover3D);
+    renderer.domElement.removeEventListener('pointerleave', clearHover3D);
+    renderer.domElement.removeEventListener('pointerdown', clearHover3D);
+    renderer.dispose();
+  }
 });
 </script>

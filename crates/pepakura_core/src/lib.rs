@@ -23,6 +23,9 @@ pub mod nesting;
 pub mod conversion;
 pub mod sanitize;
 pub mod papercraft_adapter;
+// [SIMPLIFY-1A] упрощение с защитой UV-швов (meshopt, только native)
+#[cfg(feature = "native")]
+pub mod simplify_obj;
 pub mod unwrap_types;
 
 // Ре-экспорт основных типов

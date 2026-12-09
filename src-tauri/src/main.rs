@@ -68,7 +68,7 @@ fn main() {
             commands::unfold_3d_model,
             commands::unfold_3d_model_lscm,
             commands::unfold_3d_model_advanced,
-            commands::unfold_mesh,
+            commands::unfold_mesh, commands::simplify_mesh_cmd,
             commands::export_unfold_pdf,
             commands::export_unfold_pdf_bytes,
             commands::export_unfold_dxf,

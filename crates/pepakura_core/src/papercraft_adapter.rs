@@ -315,29 +315,92 @@ pub fn unfold_with_papercraft(mesh: &Mesh) -> Result<PapercraftUnfoldResult, Str
         islands[id].push(fi);
     }
 
-    let mut tree_adj: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); mesh.faces.len()];
+    let mut tree_adj: Vec<Vec<(usize, usize, usize, usize)>> = vec![Vec::new(); mesh.faces.len()];
     let mut tree_edge_set: HashSet<(usize, usize)> = HashSet::new();
-    for e in &dual {
+    for (edge_idx, e) in dual.iter().enumerate() {
         if e.in_tree {
-            tree_adj[e.f1].push((e.f2, e.va, e.vb));
-            tree_adj[e.f2].push((e.f1, e.va, e.vb));
+            tree_adj[e.f1].push((e.f2, e.va, e.vb, edge_idx));
+            tree_adj[e.f2].push((e.f1, e.va, e.vb, edge_idx));
             let key = if e.va < e.vb { (e.va, e.vb) } else { (e.vb, e.va) };
             tree_edge_set.insert(key);
         }
     }
 
-    // 4. Раскладка каждого острова.
     let mut pieces: Vec<PapercraftPiece> = Vec::new();
     let mut total_folds: u32 = 0;
     let mut total_tabs: u32 = 0;
     let mut faces_2d: Vec<[u32; 3]> = vec![[0, 0, 0]; mesh.faces.len()];
     let mut verts_2d: Vec<[f64; 2]> = Vec::new();
-    for (island_idx, faces) in islands.iter().enumerate() {
-        let (piece, tabs, face2d_isl) = unfold_island(mesh, faces, island_idx as u32, &tree_edge_set, &flat_edge, &tree_adj);
-        for (ff, tri) in &face2d_isl { if *ff < faces_2d.len() { let base = verts_2d.len() as u32; verts_2d.push(tri[0]); verts_2d.push(tri[1]); verts_2d.push(tri[2]); faces_2d[*ff] = [base, base + 1, base + 2]; } }
-        total_folds += piece.fold_lines.len() as u32;
-        total_tabs += tabs as u32;
-        pieces.push(piece);
+    let mut placed: Vec<bool> = vec![false; mesh.faces.len()];
+    let mut face_piece: Vec<u32> = vec![0; mesh.faces.len()];
+    let mut island_idx: u32 = 0;
+    let debug = std::env::var("PEP_SEAM_DEBUG").as_deref() == Ok("1");
+
+    loop {
+        let pending: Vec<usize> = (0..mesh.faces.len()).filter(|&f| !placed[f]).collect();
+        if pending.is_empty() {
+            break;
+        }
+
+        let mut uf2 = Uf::new(mesh.faces.len());
+        for e in dual.iter() {
+            if e.in_tree && !placed[e.f1] && !placed[e.f2] {
+                uf2.union(e.f1, e.f2);
+            }
+        }
+
+        let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+        for &f in &pending {
+            groups.entry(uf2.find(f)).or_default().push(f);
+        }
+
+        let trees_before = dual.iter().filter(|e| e.in_tree).count();
+        let mut placed_this_round = 0usize;
+
+        for (_, faces) in groups {
+            let piece_id = island_idx;
+
+            let (piece, tabs, face2d_isl) = unfold_island(
+                mesh,
+                &faces,
+                piece_id,
+                &mut tree_edge_set,
+                &flat_edge,
+                &mut dual,
+                &tree_adj,
+            );
+
+            for (ff, tri) in &face2d_isl {
+                if *ff < faces_2d.len() {
+                    let base = verts_2d.len() as u32;
+                    verts_2d.push(tri[0]);
+                    verts_2d.push(tri[1]);
+                    verts_2d.push(tri[2]);
+                    faces_2d[*ff] = [base, base + 1, base + 2];
+                    placed[*ff] = true;
+                    face_piece[*ff] = piece_id;
+                }
+            }
+
+            placed_this_round += face2d_isl.len();
+            total_folds += piece.fold_lines.len() as u32;
+            total_tabs += tabs as u32;
+            pieces.push(piece);
+            island_idx += 1;
+        }
+
+        let trees_after = dual.iter().filter(|e| e.in_tree).count();
+        let cuts_this_round = trees_before - trees_after;
+
+        if placed_this_round == 0 && cuts_this_round == 0 {
+            if debug {
+                eprintln!(
+                    "[seam-cut] stop: no progress, pending={}",
+                    pending.len()
+                );
+            }
+            break;
+        }
     }
 
     let complexity = (pieces.len() as f32) * 2.0 + (total_folds as f32) * 0.5 + (total_tabs as f32) * 0.1;
@@ -348,22 +411,249 @@ pub fn unfold_with_papercraft(mesh: &Mesh) -> Result<PapercraftUnfoldResult, Str
         total_tabs,
         complexity_score: complexity.min(100.0),
     };
+
     let mut face_pieces: Vec<u32> = vec![0; mesh.faces.len()];
-    for (ii, faces) in islands.iter().enumerate() { for &f in faces { if f < face_pieces.len() { face_pieces[f] = ii as u32; } } }
+    for (fi, pid) in face_piece.iter().enumerate() {
+        face_pieces[fi] = *pid;
+    }
+
+    seam_audit_v1("plain", mesh.faces.len(), &pieces, &verts_2d, &faces_2d);
     Ok(PapercraftUnfoldResult { pieces, metrics, parts: Vec::new(), face_pieces, vertices_2d: verts_2d, faces_2d, engine_used: "MST-Seam+61 (papercraft)".to_string() })
 }
 
+fn seam_audit_v1(
+    label: &str,
+    nf: usize,
+    pieces: &[PapercraftPiece],
+    verts: &[[f64; 2]],
+    faces: &[[u32; 3]],
+) {
+    if std::env::var("PEP_SEAM_AUDIT").as_deref() != Ok("1") {
+        return;
+    }
+    let area = |t: [[f64; 2]; 3]| -> f64 {
+        0.5 * ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1])
+            - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0])).abs()
+    };
+    let mut counts = vec![0usize; nf];
+    let mut invalid_ids = 0usize;
+    let mut bad_triangles = 0usize;
+    let mut degenerate = 0usize;
+    let mut zero_folds = 0usize;
+    let mut zero_cuts = 0usize;
+    let mut bad_segments = 0usize;
+    let mut overlap_pairs = 0usize;
+    let mut over25 = 0usize;
+    let mut max_ratio = 0.0f64;
+
+    for p in pieces {
+        let mut tris: Vec<(u32, [[f64; 2]; 3], f64)> = Vec::new();
+        for &fid in &p.face_ids {
+            let fi = fid as usize;
+            if fi >= nf {
+                invalid_ids += 1;
+                continue;
+            }
+            counts[fi] += 1;
+            let idx = match faces.get(fi) {
+                Some(x) => x,
+                None => { bad_triangles += 1; continue; }
+            };
+            if idx.iter().any(|&i| i as usize >= verts.len()) {
+                bad_triangles += 1;
+                continue;
+            }
+            let t = [
+                verts[idx[0] as usize],
+                verts[idx[1] as usize],
+                verts[idx[2] as usize],
+            ];
+            if t.iter().flatten().any(|x| !x.is_finite()) {
+                bad_triangles += 1;
+                continue;
+            }
+            let a = area(t);
+            if !a.is_finite() {
+                bad_triangles += 1;
+                continue;
+            }
+            if a <= 1e-15 {
+                degenerate += 1;
+                continue;
+            }
+            tris.push((fid, t, a));
+        }
+
+        for (kind, lines) in [
+            ("fold", &p.fold_lines),
+            ("cut", &p.cut_lines),
+        ] {
+            for s in lines {
+                if s.iter().flatten().any(|x| !x.is_finite()) {
+                    bad_segments += 1;
+                } else if len2(sub2(s[1], s[0])) <= 1e-12 {
+                    if kind == "fold" { zero_folds += 1; }
+                    else { zero_cuts += 1; }
+                }
+            }
+        }
+
+        for i in 0..tris.len() {
+            for j in (i + 1)..tris.len() {
+                let (fa, a, aa) = tris[i];
+                let (fb, b, ab) = tris[j];
+                let (amn, amx) = triangle_aabb_2d(a);
+                let (bmn, bmx) = triangle_aabb_2d(b);
+                if amx[0] <= bmn[0] || bmx[0] <= amn[0]
+                    || amx[1] <= bmn[1] || bmx[1] <= amn[1] {
+                    continue;
+                }
+                // Direct area check: no triangles_overlap_2d prefilter.
+                let ar = triangles_intersection_area_2d(a, b);
+                let small = aa.min(ab);
+                let eps = 1e-14_f64.max(1e-8 * small);
+                if ar > eps {
+                    overlap_pairs += 1;
+                    let ratio = ar / small;
+                    max_ratio = max_ratio.max(ratio);
+                    if ar > 1e-9 && ratio > 0.25 { over25 += 1; }
+                    if overlap_pairs <= 20 {
+                        eprintln!(
+                            "[SEAM-AUDIT] pair scope={} piece={} part={} faces={},{} area={:.9e} min={:.9e} ratio={:.9}",
+                            label, p.id, p.part_id, fa, fb, ar, small, ratio
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let missing = counts.iter().filter(|&&n| n == 0).count();
+    let duplicate_faces = counts.iter().filter(|&&n| n > 1).count();
+    eprintln!(
+        "[SEAM-AUDIT] SUMMARY scope={} faces={} pieces={} missing={} duplicate_faces={} invalid_ids={} bad_triangles={} degenerate={} zero_folds={} zero_cuts={} bad_segments={} overlap_pairs={} over25={} max_ratio={:.9}",
+        label, nf, pieces.len(), missing, duplicate_faces, invalid_ids,
+        bad_triangles, degenerate, zero_folds, zero_cuts, bad_segments,
+        overlap_pairs, over25, max_ratio
+    );
+}
+
+fn segments_intersect_2d(
+    p1: [f64; 2], p2: [f64; 2],
+    p3: [f64; 2], p4: [f64; 2],
+) -> bool {
+    let d1 = (p2[0] - p1[0]) * (p3[1] - p1[1]) - (p2[1] - p1[1]) * (p3[0] - p1[0]);
+    let d2 = (p2[0] - p1[0]) * (p4[1] - p1[1]) - (p2[1] - p1[1]) * (p4[0] - p1[0]);
+    let d3 = (p4[0] - p3[0]) * (p1[1] - p3[1]) - (p4[1] - p3[1]) * (p1[0] - p3[0]);
+    let d4 = (p4[0] - p3[0]) * (p2[1] - p3[1]) - (p4[1] - p3[1]) * (p2[0] - p3[0]);
+    (d1 * d2 < 0.0) && (d3 * d4 < 0.0)
+}
+
+/// [FIX-CONT] Strict test: p strictly inside t; boundary (shared hinge
+/// edge/vertex) does NOT count as inside.
+fn point_strictly_inside_triangle_2d(p: [f64; 2], t: [[f64; 2]; 3]) -> bool {
+    let d1 = (t[1][0] - t[0][0]) * (p[1] - t[0][1]) - (t[1][1] - t[0][1]) * (p[0] - t[0][0]);
+    let d2 = (t[2][0] - t[1][0]) * (p[1] - t[1][1]) - (t[2][1] - t[1][1]) * (p[0] - t[1][0]);
+    let d3 = (t[0][0] - t[2][0]) * (p[1] - t[2][1]) - (t[0][1] - t[2][1]) * (p[0] - t[2][0]);
+    (d1 > 0.0 && d2 > 0.0 && d3 > 0.0) || (d1 < 0.0 && d2 < 0.0 && d3 < 0.0)
+}
+
+fn triangle_aabb_2d(t: [[f64; 2]; 3]) -> ([f64; 2], [f64; 2]) {
+    let mut mn = t[0];
+    let mut mx = t[0];
+    for p in &t[1..] {
+        for k in 0..2 {
+            if p[k] < mn[k] { mn[k] = p[k]; }
+            if p[k] > mx[k] { mx[k] = p[k]; }
+        }
+    }
+    (mn, mx)
+}
+
+/// [SEAM-AREA] Sutherland-Hodgman clip: keep the part of polygon on the inner
+/// side of directed edge p1->p2. `side` selects the half-plane (winding-agnostic).
+fn clip_poly_halfplane_2d(poly: &[[f64; 2]], p1: [f64; 2], p2: [f64; 2], side: f64) -> Vec<[f64; 2]> {
+    let mut out: Vec<[f64; 2]> = Vec::new();
+    let n = poly.len();
+    if n == 0 { return out; }
+    let ex = p2[0] - p1[0];
+    let ey = p2[1] - p1[1];
+    for i in 0..n {
+        let cur = poly[i];
+        let nxt = poly[(i + 1) % n];
+        let sc = side * (ex * (cur[1] - p1[1]) - ey * (cur[0] - p1[0]));
+        let sn = side * (ex * (nxt[1] - p1[1]) - ey * (nxt[0] - p1[0]));
+        if sc >= 0.0 { out.push(cur); }
+        if (sc > 0.0 && sn < 0.0) || (sc < 0.0 && sn > 0.0) {
+            let t = sc / (sc - sn);
+            out.push([cur[0] + t * (nxt[0] - cur[0]), cur[1] + t * (nxt[1] - cur[1])]);
+        }
+    }
+    out
+}
+
+/// [SEAM-AREA] Intersection area of two triangles in 2D.
+/// Touch along edge/vertex or fp noise => 0.0; real overlap => positive area.
+fn triangles_intersection_area_2d(a: [[f64; 2]; 3], b: [[f64; 2]; 3]) -> f64 {
+    let sa = (a[1][0] - a[0][0]) * (a[2][1] - a[0][1]) - (a[1][1] - a[0][1]) * (a[2][0] - a[0][0]);
+    let sb = (b[1][0] - b[0][0]) * (b[2][1] - b[0][1]) - (b[1][1] - b[0][1]) * (b[2][0] - b[0][0]);
+    if sa.abs() < 1e-15 || sb.abs() < 1e-15 { return 0.0; }
+    let side = if sb >= 0.0 { 1.0 } else { -1.0 };
+    let mut poly: Vec<[f64; 2]> = vec![a[0], a[1], a[2]];
+    for k in 0..3 {
+        poly = clip_poly_halfplane_2d(&poly, b[k], b[(k + 1) % 3], side);
+        if poly.len() < 3 { return 0.0; }
+    }
+    let mut ar = 0.0;
+    let n = poly.len();
+    for i in 1..(n - 1) {
+        ar += 0.5 * ((poly[i][0] - poly[0][0]) * (poly[i + 1][1] - poly[0][1])
+            - (poly[i][1] - poly[0][1]) * (poly[i + 1][0] - poly[0][0]));
+    }
+    ar.abs()
+}
+
+fn triangles_overlap_2d(a: [[f64; 2]; 3], b: [[f64; 2]; 3]) -> bool {
+    let (amn, amx) = triangle_aabb_2d(a);
+    let (bmn, bmx) = triangle_aabb_2d(b);
+
+    if amx[0] < bmn[0] || bmx[0] < amn[0] || amx[1] < bmn[1] || bmx[1] < amn[1] {
+        return false;
+    }
+
+    for i in 0..3 {
+        let a1 = a[i];
+        let a2 = a[(i + 1) % 3];
+
+        for j in 0..3 {
+            let b1 = b[j];
+            let b2 = b[(j + 1) % 3];
+
+            if segments_intersect_2d(a1, a2, b1, b2) {
+                return true;
+            }
+        }
+    }
+
+    // [FIX-CONT] boundary contact (hinge edge/vertex) is not an overlap;
+    // real interior intersection (incl. mirrored fold) is still detected
+    let a_in_b = a.iter().any(|&p| point_strictly_inside_triangle_2d(p, b));
+    let b_in_a = b.iter().any(|&p| point_strictly_inside_triangle_2d(p, a));
+    a_in_b || b_in_a
+}
 fn unfold_island(
     mesh: &Mesh,
     island_faces: &[usize],
     piece_id: u32,
-    tree_edge_set: &HashSet<(usize, usize)>,
+    tree_edge_set: &mut HashSet<(usize, usize)>,
     flat_edge: &HashSet<(usize, usize)>,
-    tree_adj: &[Vec<(usize, usize, usize)>],
+    dual: &mut [ForestEdge],
+    tree_adj: &[Vec<(usize, usize, usize, usize)>],
 ) -> (PapercraftPiece, usize, HashMap<usize, [[f64; 2]; 3]>) {
     // 2D-позиции храним ПО ГРАНЯМ (3 угла каждой грани в своей рамке), а не по
     // вершинам: у реза две стороны, их концы обязаны расходиться в развёртке.
     let mut face2d: HashMap<usize, [[f64; 2]; 3]> = HashMap::new();
+    let island_set: std::collections::HashSet<usize> = island_faces.iter().copied().collect();
 
     // 4a. Корневая грань: v0 в (0,0), ребро v0->v1 вдоль +X, v2 по шарниру.
     let root = island_faces[0];
@@ -381,7 +671,13 @@ fn unfold_island(
     while let Some(cur) = queue.pop_front() {
         let cpos = *face2d.get(&cur).unwrap_or(&[[0.0, 0.0]; 3]);
         let cf = &mesh.faces[cur];
-        for &(nb, va, vb) in &tree_adj[cur] {
+        for &(nb, va, vb, edge_idx) in &tree_adj[cur] {
+            // [FIX-GUARD] a cut edge is a forbidden hinge: skip it; otherwise the BFS keeps
+            // re-using stale tree_adj entries and repeats the same cut forever
+            if !dual[edge_idx].in_tree { continue; }
+            // [FIX-GUARD] stay inside this island: never re-hinge faces that are not part of
+            // this group (this also excludes faces already placed in other pieces)
+            if !island_set.contains(&nb) { continue; }
             if visited.contains(&nb) { continue; }
             visited.insert(nb);
             let ia = cf.vertices.iter().position(|&v| v == va).unwrap_or(0);
@@ -407,6 +703,45 @@ fn unfold_island(
             npos[ja] = a2;
             npos[jb] = b2;
             npos[jc] = c2;
+            // [SEAM-CUT] diag2: overlap check of the new face against all placed faces
+            let mut overlap = false;
+            let mut overlap_with: Option<usize> = None;
+            let mut overlap_area: f64 = 0.0;
+            let mut overlap_minarea: f64 = 0.0;
+            for (&of, opos) in &face2d {
+                if triangles_overlap_2d(npos, *opos) {
+                    // [SEAM-AREA] cut only on real intersection area, not on a touch/noise
+                    let ar55 = triangles_intersection_area_2d(npos, *opos);
+                    // [REL-THRESH] cut only on a real fold-back: overlap >= 25% of the smaller face area
+                    let aa55 = 0.5 * ((npos[1][0] - npos[0][0]) * (npos[2][1] - npos[0][1])
+                        - (npos[1][1] - npos[0][1]) * (npos[2][0] - npos[0][0])).abs();
+                    let ab55 = 0.5 * ((opos[1][0] - opos[0][0]) * (opos[2][1] - opos[0][1])
+                        - (opos[1][1] - opos[0][1]) * (opos[2][0] - opos[0][0])).abs();
+                    if ar55 > 1e-9 && ar55 > 0.25 * aa55.min(ab55) {
+                        overlap = true;
+                        overlap_with = Some(of);
+                        overlap_area = ar55;
+                        overlap_minarea = aa55.min(ab55);
+                        break;
+                    }
+                }
+            }
+            if overlap {
+                dual[edge_idx].in_tree = false;
+                // [SEAM-FIX1] edge left the unfold tree: sync the set,
+                // otherwise 4c/4d keep calling it a fold and no tab is made on the seam.
+                let (eva55, evb55) = { let e55 = &dual[edge_idx]; (e55.va, e55.vb) };
+                let ck55 = if eva55 < evb55 { (eva55, evb55) } else { (evb55, eva55) };
+                tree_edge_set.remove(&ck55);
+                if std::env::var("PEP_SEAM_DEBUG").as_deref() == Ok("1") {
+                    eprintln!(
+                        "[seam-cut] overlap: new_face={} parent={} overlap_with={:?} edge={} area={:.3e} min={:.3e} ratio={:.3}",
+                        nb, cur, overlap_with, edge_idx, overlap_area, overlap_minarea, overlap_area / overlap_minarea
+                    );
+                }
+                visited.remove(&nb);
+                continue;
+            }
             face2d.insert(nb, npos);
             queue.push_back(nb);
         }
@@ -423,6 +758,7 @@ fn unfold_island(
     let mut fold_lines: Vec<[[f64; 2]; 2]> = Vec::new();
     let mut fold_seen: HashSet<(usize, usize)> = HashSet::new();
     for &fi in island_faces {
+        if !face2d.contains_key(&fi) { continue; } // [SEAM-FIX2] skip unplaced faces
         let f = &mesh.faces[fi];
         for k in 0..3 {
             let a = f.vertices[k];
@@ -438,6 +774,7 @@ fn unfold_island(
     // (внешний контур + обе стороны внутренних резов), с указанием грани-владельца.
     let mut boundary: Vec<(usize, usize, usize)> = Vec::new(); // (грань, a, b)
     for &fi in island_faces {
+        if !face2d.contains_key(&fi) { continue; } // [SEAM-FIX2] skip unplaced faces
         let f = &mesh.faces[fi];
         for k in 0..3 {
             let a = f.vertices[k];
@@ -518,7 +855,7 @@ fn unfold_island(
             for c in p.iter() { cx += c[0]; cy += c[1]; cn += 1; }
         }
     }
-    let centroid = if cn == 0 { [0.0, 0.0] } else { [cx / cn as f64, cy / cn as f64] };
+    let _centroid = if cn == 0 { [0.0, 0.0] } else { [cx / cn as f64, cy / cn as f64] };
 
     let mut avg_len = 0.0;
     for &(fi, a, b) in &boundary {
@@ -548,7 +885,15 @@ fn unfold_island(
         let d = scale2(sub2(pb, pa), 1.0 / elen);
         let mut n = [d[1], -d[0]];
         let mid = scale2(add2(pa, pb), 0.5);
-        if dot2(sub2(mid, centroid), n) < 0.0 { n = [-n[0], -n[1]]; }
+        // [TAB-SAFE1] Outward from the owning face, not the whole piece.
+        let owner = face2d[&fi];
+        let owner_center = [
+            (owner[0][0] + owner[1][0] + owner[2][0]) / 3.0,
+            (owner[0][1] + owner[1][1] + owner[2][1]) / 3.0,
+        ];
+        if dot2(sub2(mid, owner_center), n) < 0.0 {
+            n = [-n[0], -n[1]];
+        }
         let mut tw = tab_default.min(0.45 * elen);
         let inset = 0.3 * tw;
         let mut t_fit = [inset, inset];
@@ -584,18 +929,62 @@ fn unfold_island(
                 if tw2 < tw { tw = tw2; }
             }
         }
-        let top1 = add2(add2(pa, scale2(n, tw)), scale2(d, t_fit[0]));
-        let top2 = add2(add2(pb, scale2(n, tw)), scale2(d, -t_fit[1]));
-        cut_lines.push([pa, top1]);
-        cut_lines.push([top1, top2]);
-        cut_lines.push([top2, pb]);
-        tabs += 1;
+        // [TAB-SAFE1] Test the flap against every placed face.
+        let mut safe_top: Option<([f64; 2], [f64; 2])> = None;
+        let mut flap_scale = 1.0f64;
+        for _attempt in 0..16 {
+            let height = tw * flap_scale;
+            if !height.is_finite() || height <= 1e-9 {
+                break;
+            }
+            let top1 = add2(
+                add2(pa, scale2(n, height)),
+                scale2(d, t_fit[0] * flap_scale),
+            );
+            let top2 = add2(
+                add2(pb, scale2(n, height)),
+                scale2(d, -t_fit[1] * flap_scale),
+            );
+            let flap_a = [pa, pb, top2];
+            let flap_b = [pa, top2, top1];
+            let flap_area = 0.5 * elen * height
+                + 0.5 * len2(sub2(top2, top1)) * height;
+            let tolerance = 1e-14_f64.max(flap_area * 1e-8);
+            let mut blocked = false;
+
+            for tri in face2d.values() {
+                let intersection =
+                    triangles_intersection_area_2d(flap_a, *tri)
+                    + triangles_intersection_area_2d(flap_b, *tri);
+                if !intersection.is_finite() || intersection > tolerance {
+                    blocked = true;
+                    break;
+                }
+            }
+
+            if !blocked {
+                safe_top = Some((top1, top2));
+                break;
+            }
+            flap_scale *= 0.5;
+        }
+
+        if let Some((top1, top2)) = safe_top {
+            cut_lines.push([pa, top1]);
+            cut_lines.push([top1, top2]);
+            cut_lines.push([top2, pb]);
+            tabs += 1;
+        } else {
+            cut_lines.push([pa, pb]);
+        }
     }
 
     // 4g. Контур построен в 4e (обход границы по 2D-позициям с выбором
     // поворота) - здесь остаётся только сборка piece.
 
-    let face_ids: Vec<u32> = island_faces.iter().map(|&f| f as u32).collect();
+    let face_ids: Vec<u32> = island_faces.iter()
+        .filter(|&f| face2d.contains_key(f)) // [SEAM-FIX3] placed faces only
+        .map(|&f| f as u32).collect();
     let piece = PapercraftPiece { id: piece_id, face_ids, outline_2d, fold_lines, cut_lines, part_id: 0, part: String::new() }; // [82-A] part заполнит unfold_with_papercraft_parts
     (piece, tabs, face2d)
 }
@@ -825,6 +1214,7 @@ pub fn unfold_with_papercraft_parts(mesh: &Mesh, cfg: &PartsConfig) -> Result<Pa
     };
     let mut face_pieces: Vec<u32> = vec![0; nf];
     for p in &pieces { for &f in &p.face_ids { if (f as usize) < nf { face_pieces[f as usize] = p.id; } } }
+    seam_audit_v1("parts-final", mesh.faces.len(), &pieces, &verts_2d, &faces_2d);
     Ok(PapercraftUnfoldResult { pieces, metrics, parts: parts_meta, face_pieces, vertices_2d: verts_2d, faces_2d, engine_used: format!("MST-Seam+61 + {} parts", cfg.mode) })
 }
 

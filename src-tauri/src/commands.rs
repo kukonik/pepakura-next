@@ -1355,3 +1355,19 @@ fn export_pdf_pages_b(pages: &[String], path: &str) -> Result<String, String> {
     println!("[export_pdf] страниц: {} | {} байт | {}", n, pdf.len(), path);
     Ok(format!("[export_pdf] записан: {} | {} байт | страниц: {}", path, pdf.len(), n))
 }
+
+// [SIMPLIFY-1A] Упрощение полигональной сетки: OBJ-текст + target_faces ->
+// упрощённый OBJ-текст + статистика. UV-швы и границы материалов защищены
+// (см. pepakura_core::simplify_obj). Развёртку не запускает.
+#[tauri::command]
+pub async fn simplify_mesh_cmd(
+    obj_data: String,
+    target_faces: u32,
+) -> Result<serde_json::Value, String> {
+    println!("[simplify_mesh_cmd] длина OBJ: {} символов, target_faces: {}", obj_data.len(), target_faces);
+    tokio::task::spawn_blocking(move || {
+        pepakura_core::simplify_obj::simplify_obj_text(&obj_data, target_faces as usize)
+    })
+    .await
+    .map_err(|e| format!("Упрощение упало (panic): {}", e))?
+}

@@ -29,12 +29,14 @@ fn sub2(a: [f64; 2], b: [f64; 2]) -> [f64; 2] { [a[0] - b[0], a[1] - b[1]] }
 fn add2(a: [f64; 2], b: [f64; 2]) -> [f64; 2] { [a[0] + b[0], a[1] + b[1]] }
 
 #[inline]
+#[allow(dead_code)]
 fn scale_vec3(v: [f64; 3], k: f64) -> [f64; 3] { [v[0] * k, v[1] * k, v[2] * k] }
 
 #[inline]
 fn scale_vec2(v: [f64; 2], k: f64) -> [f64; 2] { [v[0] * k, v[1] * k] }
 
 #[inline]
+#[allow(dead_code)]
 fn dot_vec3(a: [f64; 3], b: [f64; 3]) -> f64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
 
 #[inline]
@@ -250,13 +252,15 @@ pub fn unfold_mst(mesh: &Mesh, _config: &UnfoldConfig) -> Result<UnfoldedMesh, U
     vertices_2d[f0.vertices[0]] = [0.0, 0.0];
     let u_len = vec3_len(sub(p1, p0));
     vertices_2d[f0.vertices[1]] = [u_len, 0.0];
-    vertices_2d[f0.vertices[2]] = unfold_triangle_math(p0, p1, p2, [0.0, 0.0], [u_len, 0.0]);
+    vertices_2d[f0.vertices[2]] = unfold_triangle_robust(p0, p1, p2, [0.0, 0.0], [u_len, 0.0], None);
 
-    let mut stack = vec![f0_index];
+    let mut stack = vec![(f0_index, None)]; // (face_idx, Option<parent_v3_2d>)
     let mut visited_faces = vec![false; n_faces];
     visited_faces[f0_index] = true;
 
-    while let Some(current_f_idx) = stack.pop() {
+    while let Some((current_f_idx, _parent_v3_2d)) = stack.pop() {
+
+        let current_face = &mesh.faces[current_f_idx];
         for &(neighbor_f_idx, v1, v2) in &mst_adj[current_f_idx] {
             if visited_faces[neighbor_f_idx] { continue; }
             visited_faces[neighbor_f_idx] = true;
@@ -267,8 +271,12 @@ pub fn unfold_mst(mesh: &Mesh, _config: &UnfoldConfig) -> Result<UnfoldedMesh, U
             let p3_3d = mesh.vertices[v3].position;
             let p1_2d = vertices_2d[v1];
             let p2_2d = vertices_2d[v2];
-            vertices_2d[v3] = unfold_triangle_math(p1_3d, p2_3d, p3_3d, p1_2d, p2_2d);
-            stack.push(neighbor_f_idx);
+            let current_v3 = current_face.vertices.iter().copied().find(|&v| v != v1 && v != v2).unwrap_or(v1);
+
+            let parent_v3_2d = vertices_2d[current_v3];
+
+            vertices_2d[v3] = unfold_triangle_robust(p1_3d, p2_3d, p3_3d, p1_2d, p2_2d, Some(parent_v3_2d));
+            stack.push((neighbor_f_idx, Some(parent_v3_2d)));
         }
     }
 
@@ -299,6 +307,78 @@ fn calc_area_2d(vertices_2d: &[[f64; 2]], faces: &[Face]) -> f64 {
 }
 
 #[inline(always)]
+fn unfold_triangle_robust(
+    v1_3d: [f64; 3], v2_3d: [f64; 3], v3_3d: [f64; 3],
+    v1_2d: [f64; 2], v2_2d: [f64; 2],
+    parent_v3_2d: Option<[f64; 2]>,
+) -> [f64; 2] {
+    let u_3d = sub(v2_3d, v1_3d);
+    let w_3d = sub(v3_3d, v1_3d);
+    let c = vec3_len(u_3d);
+    if c < 1e-10 { return v1_2d; }
+    let b = vec3_len(w_3d);
+    let a = vec3_len(sub(v3_3d, v2_3d));
+    let u_2d = sub2(v2_2d, v1_2d);
+    let u_2d_len = vec2_len(u_2d);
+    if u_2d_len < 1e-10 { return v1_2d; }
+    let u_2d_hat = scale_vec2(u_2d, 1.0 / u_2d_len);
+    let perp_2d_hat = [-u_2d_hat[1], u_2d_hat[0]];
+    let x = (c * c + b * b - a * a) / (2.0 * c);
+    let h_sq = b * b - x * x;
+    let h = if h_sq > 0.0 { h_sq.sqrt() } else { 0.0 };
+    let p_line = add2(v1_2d, scale_vec2(u_2d_hat, x));
+    let c_plus = add2(p_line, scale_vec2(perp_2d_hat, h));
+    let c_minus = add2(p_line, scale_vec2(perp_2d_hat, -h));
+    let chosen;
+    let chosen_side;
+
+    if let Some(pv3) = parent_v3_2d {
+        let cross_parent = u_2d[0] * (pv3[1] - v1_2d[1]) - u_2d[1] * (pv3[0] - v1_2d[0]);
+        let cross_plus = u_2d[0] * (c_plus[1] - v1_2d[1]) - u_2d[1] * (c_plus[0] - v1_2d[0]);
+
+        if cross_parent * cross_plus >= 0.0 {
+            chosen = c_minus;
+            chosen_side = "c_minus";
+        } else {
+            chosen = c_plus;
+            chosen_side = "c_plus";
+        }
+
+        if std::env::var("PEP_UNFOLD_DEBUG").as_deref() == Ok("1") {
+            eprintln!(
+                "unfold: parent=({:.6}, {:.6}) v3_3d=({:.6}, {:.6}, {:.6}) side={} chosen=({:.6}, {:.6}) plus=({:.6}, {:.6}) minus=({:.6}, {:.6})",
+                pv3[0], pv3[1],
+                v3_3d[0], v3_3d[1], v3_3d[2],
+                chosen_side,
+                chosen[0], chosen[1],
+                c_plus[0], c_plus[1],
+                c_minus[0], c_minus[1]
+            );
+        }
+    } else {
+        let cross_3d = cross_product(u_3d, w_3d);
+
+        if cross_3d[2] >= 0.0 {
+            chosen = c_plus;
+            chosen_side = "c_plus";
+        } else {
+            chosen = c_minus;
+            chosen_side = "c_minus";
+        }
+
+        if std::env::var("PEP_UNFOLD_DEBUG").as_deref() == Ok("1") {
+            eprintln!(
+                "unfold-root: v3_3d=({:.6}, {:.6}, {:.6}) side={} chosen=({:.6}, {:.6})",
+                v3_3d[0], v3_3d[1], v3_3d[2],
+                chosen_side,
+                chosen[0], chosen[1]
+            );
+        }
+    }
+
+    chosen
+}
+#[allow(dead_code)]
 fn unfold_triangle_math(
     v1_3d: [f64; 3], v2_3d: [f64; 3], v3_3d: [f64; 3],
     v1_2d: [f64; 2], v2_2d: [f64; 2],

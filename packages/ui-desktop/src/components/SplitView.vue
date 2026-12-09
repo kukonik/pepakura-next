@@ -1,14 +1,17 @@
 <template>
   <div style="display: flex; height: 100vh; background: #ffffff; color: #ccc; font-family: sans-serif;">
     <div style="flex: 1; border-right: 1px solid #333;">
-      <ModelViewer3D :meshData="objData" :mtlData="mtlData" :textureMap="textureMap" />
+      <ModelViewer3D :meshData="objData" :mtlData="mtlData" :textureMap="textureMap" :showWireframe="showWireframe3D" />
     </div>
 
     <div style="flex: 1; border-right: 1px solid #333; display: flex; flex-direction: column; background: #ffffff;">
       <div style="padding: 10px; border-bottom: 1px solid #333; display: flex; gap: 10px; align-items: center;">
         <span style="font-size: 14px; font-weight: bold;">2D Развёртка</span>
         <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;">
-          <input type="checkbox" v-model="showWireframe2D" @change="draw2D" checked> Сетка
+          <input type="checkbox" v-model="showWireframe3D"> Сетка 3D
+        </label>
+        <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;">
+          <input type="checkbox" v-model="showWireframe2D" @change="draw2D" checked> Сетка 2D
         </label>
         <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;">
           <input type="checkbox" v-model="showIslands2D" @change="draw2D" checked> Острова
@@ -34,6 +37,16 @@
       <button @click="doUnfold" :disabled="!objData || isUnfolding" style="padding: 10px; margin-bottom: 10px; cursor: pointer; background: #333; color: white; border: 1px solid #555; width: 100%;">
         {{ isUnfolding ? 'Обработка...' : 'Развернуть (MST-Seam)' }}
       </button>
+      <!-- SIMPLIFY-1A v1 ui -->
+      <div style="border: 1px solid #555; border-radius: 4px; padding: 8px; margin-bottom: 10px; background: #2a2a2a;">
+        <label style="display: block; font-size: 12px; color: #ccc; margin-bottom: 4px;">Целевое число треугольников (100-200000)</label>
+        <input v-model.number="simplifyTarget" type="number" min="100" max="200000" step="100" style="width: 100%; padding: 6px; margin-bottom: 6px; background: #1e1e1e; color: #fff; border: 1px solid #555; border-radius: 3px; box-sizing: border-box;" />
+        <button @click="doSimplify" :disabled="!objData || isSimplifying" style="padding: 10px; cursor: pointer; background: #1e5a3a; color: #fff; border: 1px solid #2e7a54; width: 100%;">
+          {{ isSimplifying ? 'Уменьшение...' : 'Уменьшить полигоны' }}
+        </button>
+        <button v-if="originalObjData" @click="doRestoreOriginal" style="padding: 8px; margin-top: 6px; cursor: pointer; background: #5a4a1e; color: #fff; border: 1px solid #7a6a2e; width: 100%;">Вернуть оригинал</button>
+        <div v-if="simplifyInfo" style="font-size: 12px; color: #99ccff; margin-top: 6px; font-family: monospace; word-break: break-word;">{{ simplifyInfo }}</div>
+      </div>
       <button @click="callOrchestrator" :disabled="!objData || isAiThinking" style="padding: 10px; margin-bottom: 20px; cursor: pointer; background: #5a1e1e; color: white; border: 1px solid #771e1e; width: 100%;">
         {{ isAiThinking ? 'AI думает...' : '🤖 AI Анализ геометрии' }}
       </button>
@@ -71,6 +84,12 @@ function arrayBufferToBase64(buffer) {
 
 
 const objData = ref('');
+// === SIMPLIFY-1A v1 state ===
+const originalObjData = ref<string>('');
+const isSimplifying = ref(false);
+const simplifyTarget = ref<number | string>(5000);
+const simplifyInfo = ref('');
+// === END SIMPLIFY-1A v1 state ===
 const rustResult = ref('');
 const aiResult = ref('');
 const aiError = ref('');
@@ -80,6 +99,7 @@ const isAiThinking = ref(false);
 const canvas2D = ref<HTMLCanvasElement | null>(null);
 const mtlData = ref<string | null>(null)
 const textureMap = ref<Record<string, string>>({})
+const showWireframe3D = ref(false); // [WIRE-TOGGLE1]
 const showWireframe2D = ref(true);
 const showIslands2D = ref(true);
 const partsMode = ref('auto'); // [82-A] режим разбиения на части
@@ -125,6 +145,7 @@ const handleLoadObj = async () => {
         const lines = mtlText.split(/\r?\n/);
         let currentMtl: string | null = null;
         const texCache: Record<string, string>  = reactive({});
+        mtlData.value = mtlText; // [TEX-R1] MTL сразу — сбой текстур не теряет привязку
         for (const rawLine of lines) {
           const line = rawLine.trim();
           if (!line || line.startsWith('#')) continue;
@@ -135,6 +156,7 @@ const handleLoadObj = async () => {
           }
           const mapMatch = line.match(/^map_Kd\s+(.+)/i);
           if (mapMatch && currentMtl) {
+            try { // [TEX-R1]
             const texName = mapMatch[1].trim();
             if (!texCache[texName]) {
               const texPath = objDir + texName;
@@ -144,9 +166,10 @@ const handleLoadObj = async () => {
               texCache[texName] = 'data:' + mime + ';base64,' + arrayBufferToBase64(texBytes);
             }
             textureMap.value[currentMtl] = texCache[texName];
+            } catch (texErr) { console.warn('[TEX-R1] текстура не прочитана: ' + currentMtl + ' — ' + String(texErr)); }
           }
         }
-        mtlData.value = mtlText;
+        // [TEX-R1] mtlData.value выставлен до цикла чтения текстур
 
       } catch (e) {
         console.error('Ошибка загрузки MTL/текстур:', e);
@@ -158,6 +181,64 @@ const handleLoadObj = async () => {
   }
 };
 
+// === SIMPLIFY-1A v1 funcs ===
+function triCountObj(s: string): number {
+  let n = 0;
+  const ls = String(s || '').split(/\r?\n/);
+  for (let i = 0; i < ls.length; i++) {
+    const t = ls[i].trim();
+    if (t.length < 3 || t.charAt(0) !== 'f' || t.charAt(1) !== ' ') continue;
+    const parts = t.slice(2).trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 3) n += parts.length - 2;
+  }
+  return n;
+}
+async function doSimplify() {
+  if (isSimplifying.value) return;
+  const src = String(originalObjData.value || (objData as any).value || '');
+  if (!src) return;
+  const origTri = triCountObj(src);
+  const target = Math.round(Number(simplifyTarget.value) || 0);
+  if (!Number.isFinite(target) || target < 100 || target > 200000) { alert('[SIMPLIFY] Целевое число треугольников должно быть в диапазоне 100-200000'); return; }
+  if (origTri > 0 && target >= origTri) { alert('[SIMPLIFY] В модели ' + origTri + ' треугольников; задайте целевое значение меньше текущего'); return; }
+  isSimplifying.value = true;
+  const t0 = performance.now();
+  try {
+    const res: any = await invoke('simplify_mesh_cmd', { objData: src, targetFaces: target });
+    let out = '';
+    let rustStats = '';
+    if (typeof res === 'string') { out = res; }
+    else if (res && typeof res === 'object') {
+      out = String(res.obj || res.obj_text || res.text || res.data || '');
+      const fo = Number(res.faces_original || 0);
+      const fr = Number(res.faces_result || 0);
+      const rm = Number(res.removed || 0);
+      const ms = Number(res.elapsed_ms || 0);
+      if (fo > 0 || fr > 0) rustStats = ' | Rust: ' + fr + '/' + fo + ' граней, удалено ' + rm + ', ' + ms + ' мс';
+    }
+    if (!(out.startsWith('v ') || out.indexOf('\nv ') >= 0)) throw new Error('пустой результат упрощения');
+    if (!originalObjData.value) originalObjData.value = src;
+    (objData as any).value = out;
+    const curTri = triCountObj(out);
+    const dt = (performance.now() - t0) / 1000;
+    const pct = origTri > 0 ? Math.max(0, Math.round((1 - curTri / origTri) * 100)) : 0;
+    simplifyInfo.value = 'Треугольники: ' + origTri + ' -> ' + curTri + ' (-' + pct + '%), время ' + dt.toFixed(2) + ' с.' + rustStats + ' Теперь нажмите "Развернуть (MST-Seam)".';
+    console.log('[SIMPLIFY] исходные:', origTri, 'полученные:', curTri, 'pct:', pct, 'время с:', dt.toFixed(2));
+  } catch (e) {
+    alert('[SIMPLIFY] Ошибка уменьшения полигонов: ' + String(e));
+  } finally {
+    isSimplifying.value = false;
+  }
+}
+function doRestoreOriginal() {
+  if (!originalObjData.value) { alert('[SIMPLIFY] Оригинал не сохранён: сначала выполните "Уменьшить полигоны"'); return; }
+  (objData as any).value = originalObjData.value;
+  originalObjData.value = '';
+  try { (unfoldData as any).value = null; } catch { }
+  simplifyInfo.value = 'Возвращён оригинал, развёртка сброшена. Нажмите "Развернуть (MST-Seam)" для новой развёртки.';
+  console.log('[SIMPLIFY] оригинал возвращён, развёртка очищена');
+}
+// === END SIMPLIFY-1A v1 funcs ===
 const doUnfold = async () => {
   if (!objData.value) return;
   isUnfolding.value = true;
@@ -333,7 +414,7 @@ function buildTexLayer() {
     const va: any = vertices2D[f[0]]; const vb: any = vertices2D[f[1]]; const vc: any = vertices2D[f[2]];
     if (!va || !vb || !vc) { continue; }
     const iw: any = img.naturalWidth; const ih: any = img.naturalHeight;
-    const src: any = tf.uv.map((p: any) => [p[0] * iw, (1 - p[1]) * ih]);
+    const wrap01 = (x: number) => ((x % 1) + 1) % 1; const src: any = tf.uv.map((p: any) => [wrap01(p[0]) * iw, (1 - wrap01(p[1])) * ih]); // [TEX-EYE-UV]
     const dst: any = inflate([[lx(va[0]), ly(va[1])], [lx(vb[0]), ly(vb[1])], [lx(vc[0]), ly(vc[1])]], 0.6);
     const s55: any = (src[1][0] - src[0][0]) * (src[2][1] - src[0][1]) - (src[2][0] - src[0][0]) * (src[1][1] - src[0][1]); const d55: any = (dst[1][0] - dst[0][0]) * (dst[2][1] - dst[0][1]) - (dst[2][0] - dst[0][0]) * (dst[1][1] - dst[0][1]); if (s55 * d55 < 0) { mir++; } // [TEX-E2] отражение UV->2D
     drawTexTri(g, img, src, dst); drawn++;
@@ -1102,7 +1183,7 @@ onMounted(() => {
 // === END PATCH ===
 ;
 // ===================== [TAB-F] PDF-экспорт: клапаны 5 мм + номера пар + текстуры + упаковка =====================
-// Вставить ЦЕЛИКОМ в конец <script setup lang="ts"> перед последним </script>.
+// [SFC-FIX1] Код TAB-F находится внутри основного блока скрипта.
 // Старый экспорт не трогает: перехватывает клики по кнопкам с "PDF" в надписи (capture-фаза).
 ;(function () {
   const W: any = window as any;
@@ -1159,10 +1240,10 @@ onMounted(() => {
     const tries: string[] = [String(url0)];
     try {
       if (/^[a-zA-Z]:\\/.test(url0) || url0.indexOf('\\\\') === 0) {
-        try { const m: any = await import('@tauri-apps/api/tauri'); tries.push(m.convertFileSrc(url0)); } catch (e) {}
+        try { const m: any = await import('@tauri-apps/api/core'); tries.push(m.convertFileSrc(url0)); } catch (e) {} // [TAB-F2] Tauri v2
         try {
-          const fs: any = await import('@tauri-apps/api/fs');
-          const bytes: Uint8Array = await fs.readBinaryFile(url0);
+          const fs: any = await import('@tauri-apps/plugin-fs');
+          const bytes: Uint8Array = await fs.readFile(url0); // [TAB-F2] Tauri v2
           let bin = '';
           for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 0x8000)) as any);
           tries.push('data:image/png;base64,' + btoa(bin));
@@ -1214,7 +1295,7 @@ onMounted(() => {
     try {
       const UD: any = (typeof unfoldData !== 'undefined' && unfoldData && (unfoldData as any).value) ? (unfoldData as any).value : null;
       const P2D: any[] = (typeof pieces2D !== 'undefined' && pieces2D && (pieces2D as any).length) ? pieces2D as any : ((UD && UD.pieces) || []);
-      const V2: any[] = (typeof vertices2D !== 'undefined' && vertices2D && (vertices2D as any).length) ? vertices2D as any : ((UD && UD.vertices_2d) || []);
+      const V2: any[] = (typeof vertices2D !== 'undefined' && vertices2D && (vertices2D as any).length) ? vertices2D as any : ((UD && UD.vertices_2d) || []).map((v: any) => [v[0], -v[1]]); // [TAB-F2] fallback тоже y-down ([TEX-M])
       const F2: any[] = (typeof faces2D !== 'undefined' && faces2D && (faces2D as any).length) ? faces2D as any : ((UD && (UD.faces_2d || UD.faces)) || []);
       const ISO: any[] = (typeof islandIds !== 'undefined' && islandIds && (islandIds as any).length) ? islandIds as any : ((UD && UD.face_pieces) || []);
       if (!P2D.length || !V2.length || !F2.length || !ISO.length) { alert('[TAB-F] нет данных развёртки: сначала загрузите OBJ и нажмите "Развернуть"'); return; }
@@ -1230,9 +1311,8 @@ onMounted(() => {
         let bb = faceBB.get(pid); if (!bb) { bb = [1e18, 1e18, -1e18, -1e18]; faceBB.set(pid, bb); }
         for (const idx of t) { const v = V2[idx]; if (!v) continue; if (v[0] < bb[0]) bb[0] = v[0]; if (v[1] < bb[1]) bb[1] = v[1]; if (v[0] > bb[2]) bb[2] = v[0]; if (v[1] > bb[3]) bb[3] = v[1]; }
       }
-      let mmpu = 1;
-      { let mw = 1e-9, mh = 1e-9; faceBB.forEach((bb: any) => { mw = Math.max(mw, bb[2] - bb[0]); mh = Math.max(mh, bb[3] - bb[1]); }); mmpu = Math.min(TABF.ZW / mw, TABF.ZH / mh); }
-      for (let it = 0; it < 2; it++) { const tw = TABF.TAB / mmpu; let mw = 1e-9, mh = 1e-9; faceBB.forEach((bb: any) => { mw = Math.max(mw, bb[2] - bb[0] + 2 * tw); mh = Math.max(mh, bb[3] - bb[1] + 2 * tw); }); mmpu = Math.min(TABF.ZW / mw, TABF.ZH / mh); }
+      let mmpu = 1; // [TAB-F2] натуральный масштаб: 1 ед. = 1 мм; сжатие ТОЛЬКО если деталь с клапанами не влезает — клапаны всегда 5 мм на бумаге
+      { let mw = 1e-9, mh = 1e-9; faceBB.forEach((bb: any) => { mw = Math.max(mw, bb[2] - bb[0]); mh = Math.max(mh, bb[3] - bb[1]); }); mmpu = Math.min(1, (TABF.ZW - 2 * TABF.TAB) / mw, (TABF.ZH - 2 * TABF.TAB) / mh); }
       const twU = TABF.TAB / mmpu;
 
       // рёбра: экземпляры (деталь, грань, 2D-концы); сгибы = два экземпляра одной детали с равными 2D-концами
@@ -1293,7 +1373,10 @@ onMounted(() => {
           const dx = s.pb[0] - s.pa[0], dy = s.pb[1] - s.pa[1]; const el = hyp2(dx, dy);
           if (el < 1e-9) { s.d = [1, 0]; s.n = [0, 1]; continue; }
           s.d = [dx / el, dy / el]; s.n = [s.d[1], -s.d[0]];
-          const mx = (s.pa[0] + s.pb[0]) / 2 - cen[0], my = (s.pa[1] + s.pb[1]) / 2 - cen[1];
+          const tvI55: any = (F2[s.fi] ? [F2[s.fi][0], F2[s.fi][1], F2[s.fi][2]] : []).find((z: any) => z !== s.a && z !== s.b); // [TAB-F3] третья вершина грани = внутренняя сторона детали
+          const tv55: any = (tvI55 !== undefined && tvI55 !== null) ? V2[tvI55] : null;
+          const mx = tv55 ? ((s.pa[0] + s.pb[0]) / 2 - tv55[0]) : ((s.pa[0] + s.pb[0]) / 2 - cen[0]);
+          const my = tv55 ? ((s.pa[1] + s.pb[1]) / 2 - tv55[1]) : ((s.pa[1] + s.pb[1]) / 2 - cen[1]);
           if (mx * s.n[0] + my * s.n[1] < 0) s.n = [-s.n[0], -s.n[1]];
         }
         const vtxE = new Map<number, number[]>();
@@ -1375,12 +1458,12 @@ onMounted(() => {
             const m = [(s.top1[0] + s.top2[0]) / 2, (s.top1[1] + s.top2[1]) / 2];
             let ang = Math.atan2(s.top2[1] - s.top1[1], s.top2[0] - s.top1[0]);
             if (ang > Math.PI / 2 || ang < -Math.PI / 2) ang += Math.PI;
-            nums.push({ p: [m[0] + s.n[0] * 1.1, m[1] + s.n[1] * 1.1], ang, txt });
+            nums.push({ p: [m[0] - s.n[0] * 0.8 / mmpu, m[1] - s.n[1] * 0.8 / mmpu], ang, txt }); // [TAB-F3] отступ = печатные мм // [TAB-F2] номер ВНУТРИ клапана — не выходит за слот
           } else {
             const m = [(s.pa[0] + s.pb[0]) / 2, (s.pa[1] + s.pb[1]) / 2];
             let ang = Math.atan2(s.pb[1] - s.pa[1], s.pb[0] - s.pa[0]);
             if (ang > Math.PI / 2 || ang < -Math.PI / 2) ang += Math.PI;
-            nums.push({ p: [m[0] - s.n[0] * 2.8, m[1] - s.n[1] * 2.8], ang, txt });
+            nums.push({ p: [m[0] - s.n[0] * 2.8 / mmpu, m[1] - s.n[1] * 2.8 / mmpu], ang, txt }); // [TAB-F3] отступ = печатные мм
           }
         }
 
@@ -1405,12 +1488,17 @@ onMounted(() => {
       console.log('[TAB-F] текстур загружено: ' + Object.keys(texImgs).length + '/' + needMats.size);
 
       // упаковка + поворот/сдвиг геометрии в слот
-      const items = pgData.map((g: any) => ({ g, w: g.bb[2] - g.bb[0], h: g.bb[3] - g.bb[1], area: (g.bb[2] - g.bb[0]) * (g.bb[3] - g.bb[1]) }));
+      const items = pgData.map((g: any) => ({ g, w: (g.bb[2] - g.bb[0]) * mmpu, h: (g.bb[3] - g.bb[1]) * mmpu, area: (g.bb[2] - g.bb[0]) * (g.bb[3] - g.bb[1]) })); // [TAB-F2] слоты упаковки в мм листа
       items.sort((a: any, b: any) => b.area - a.area);
       const res = packPieces(items);
       const placedList: any[] = [];
+      const sc55 = (q: any) => [q[0] * mmpu, q[1] * mmpu]; // [TAB-F3] геометрия -> мм листа: масштаб применяем ЯВНО (иначе печать 1ед=1мм, детали-микробы)
       for (const pl of res.placed) {
         const g = pl.g;
+        g.loops = g.loops.map((lp: any) => lp.map(sc55));
+        g.folds = g.folds.map((f: any) => ({ pa: sc55(f.pa), pb: sc55(f.pb), fi1: f.fi1, fi2: f.fi2 }));
+        g.tris = g.tris.map((t: any) => ({ T: t.T.map(sc55), uvT: t.uvT, mat: t.mat }));
+        g.nums = g.nums.map((nm: any) => ({ p: sc55(nm.p), ang: nm.ang, txt: nm.txt }));
         if (pl.rot) {
           const rotP = (q: any) => [-q[1], q[0]];
           g.loops = g.loops.map((lp: any) => lp.map(rotP));
@@ -1428,7 +1516,7 @@ onMounted(() => {
         g.folds = g.folds.map((f: any) => ({ pa: sh(f.pa), pb: sh(f.pb), fi1: f.fi1, fi2: f.fi2 }));
         g.tris = g.tris.map((t: any) => ({ T: t.T.map(sh), uvT: t.uvT, mat: t.mat }));
         g.nums = g.nums.map((nm: any) => ({ p: sh(nm.p), ang: nm.ang, txt: nm.txt }));
-        g.labelPos = [mnx + dx + 0.4, mny + dy - 1.0];
+        g.labelPos = [mnx + dx + 0.4, mny + dy + 2.4]; // [TAB-F2] подпись ВНУТРИ слота, под верхней кромкой
         placedList.push({ page: pl.page, g });
       }
       let usedArea = 0; for (const pl of res.placed) usedArea += pl.w * pl.h;
@@ -1469,8 +1557,11 @@ onMounted(() => {
         ctx.setLineDash([]);
         ctx.fillStyle = '#111'; ctx.font = 'bold 2.6px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         for (const nm of g.nums) { ctx.save(); ctx.translate(nm.p[0], nm.p[1]); ctx.rotate(nm.ang); ctx.fillText(nm.txt, 0, 0); ctx.restore(); }
-        ctx.fillStyle = '#9a9a9a'; ctx.font = '2.2px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-        ctx.fillText('#' + (g.pid + 1) + ' ' + g.part, g.labelPos[0], g.labelPos[1]);
+        const lbl55 = '#' + (g.pid + 1) + ' ' + g.part; // [TAB-F2] белая подложка — читаемо поверх текстуры
+        ctx.font = '2.2px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+        const lw55 = ctx.measureText(lbl55).width;
+        ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillRect(g.labelPos[0] - 0.3, g.labelPos[1] - 2.0, lw55 + 0.6, 2.6);
+        ctx.fillStyle = '#555555'; ctx.fillText(lbl55, g.labelPos[0], g.labelPos[1]);
         ctx.restore();
       }
 
@@ -1502,8 +1593,7 @@ onMounted(() => {
       }
       console.log('[TAB-F] страниц: ' + pagesJ.length + ' | заполнение ' + fillPct + '%');
 
-      const dlg: any = await import('@tauri-apps/api/dialog');
-      const filePath = await dlg.save({ filters: [{ name: 'PDF', extensions: ['pdf'] }], defaultPath: 'unfold_tex.pdf' });
+      const filePath = await save({ filters: [{ name: 'PDF', extensions: ['pdf'] }], defaultPath: 'unfold_tex.pdf' }); // [TAB-F2] Tauri v2: save из plugin-dialog (v1-модуль api/dialog не существует)
       if (!filePath) return;
       await invoke('export_pdf', { vertices: [], faces: [], islandIds: [], path: filePath, pages: pagesJ });
       alert('PDF сохранён: ' + filePath + '\nстраниц: ' + pagesJ.length + ', клапаны ' + TABF.TAB + ' мм');
