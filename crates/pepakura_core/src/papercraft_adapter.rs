@@ -421,7 +421,8 @@ pub fn unfold_with_papercraft(mesh: &Mesh) -> Result<PapercraftUnfoldResult, Str
     }
 
     seam_audit_v1("plain", mesh.faces.len(), &pieces, &verts_2d, &faces_2d);
-    Ok(PapercraftUnfoldResult { pieces, metrics, parts: Vec::new(), face_pieces, vertices_2d: verts_2d, faces_2d, edge_pairs: Vec::new(), engine_used: "MST-Seam+61 (papercraft)".to_string() })
+    let edge_pairs = build_edge_pairs(&pieces);
+    Ok(PapercraftUnfoldResult { pieces, metrics, parts: Vec::new(), face_pieces, vertices_2d: verts_2d, faces_2d, edge_pairs, engine_used: "MST-Seam+61 (papercraft)".to_string() })
 }
 
 fn seam_audit_v1(
@@ -847,7 +848,7 @@ fn unfold_island(
 
     // 4f. Клапаны (FlapSide/flap_double=false: ОДИН клапан на рез, трапеция наружу
     // от центроида; вторая сторона реза остаётся гладкой).
-    let mut cut_lines: Vec<[[f64; 2]; 2]> = Vec::new();
+    let mut cut_lines: Vec<[[f64; 2]; 2]> = Vec::new(); let mut cut_edge_ids: Vec<usize> = Vec::new(); let nv_id = mesh.vertices.len();
     let mut tabbed: HashSet<(usize, usize)> = HashSet::new();
     let mut tabs = 0usize;
     let mut cx = 0.0;
@@ -881,9 +882,9 @@ fn unfold_island(
         let pa = face_pos(fi, a);
         let pb = face_pos(fi, b);
         let elen = len2(sub2(pb, pa));
-        if elen < 1e-9 { cut_lines.push([pa, pb]); continue; }
+        let key = if a < b { (a, b) } else { (b, a) }; let eid = key.0 * nv_id + key.1; if elen < 1e-9 { cut_lines.push([pa, pb]); cut_edge_ids.push(eid); continue; }
         let key = if a < b { (a, b) } else { (b, a) };
-        if tabbed.contains(&key) { cut_lines.push([pa, pb]); continue; }
+        if tabbed.contains(&key) { cut_lines.push([pa, pb]); cut_edge_ids.push(eid); continue; }
         tabbed.insert(key);
         let d = scale2(sub2(pb, pa), 1.0 / elen);
         let mut n = [d[1], -d[0]];
@@ -973,12 +974,12 @@ fn unfold_island(
         }
 
         if let Some((top1, top2)) = safe_top {
-            cut_lines.push([pa, top1]);
-            cut_lines.push([top1, top2]);
-            cut_lines.push([top2, pb]);
+            cut_lines.push([pa, top1]); cut_edge_ids.push(eid);
+            cut_lines.push([top1, top2]); cut_edge_ids.push(eid);
+            cut_lines.push([top2, pb]); cut_edge_ids.push(eid);
             tabs += 1;
         } else {
-            cut_lines.push([pa, pb]);
+            cut_lines.push([pa, pb]); cut_edge_ids.push(eid);
         }
     }
 
@@ -988,7 +989,7 @@ fn unfold_island(
     let face_ids: Vec<u32> = island_faces.iter()
         .filter(|&f| face2d.contains_key(f)) // [SEAM-FIX3] placed faces only
         .map(|&f| f as u32).collect();
-    let piece = PapercraftPiece { id: piece_id, face_ids, outline_2d, fold_lines, cut_lines, cut_edge_ids: Vec::new(), part_id: 0, part: String::new() }; // [82-A] part заполнит unfold_with_papercraft_parts
+    let piece = PapercraftPiece { id: piece_id, face_ids, outline_2d, fold_lines, cut_lines, cut_edge_ids, part_id: 0, part: String::new() }; // [82-A] part заполнит unfold_with_papercraft_parts
     (piece, tabs, face2d)
 }
 
@@ -1218,7 +1219,8 @@ pub fn unfold_with_papercraft_parts(mesh: &Mesh, cfg: &PartsConfig) -> Result<Pa
     let mut face_pieces: Vec<u32> = vec![0; nf];
     for p in &pieces { for &f in &p.face_ids { if (f as usize) < nf { face_pieces[f as usize] = p.id; } } }
     seam_audit_v1("parts-final", mesh.faces.len(), &pieces, &verts_2d, &faces_2d);
-    Ok(PapercraftUnfoldResult { pieces, metrics, parts: parts_meta, face_pieces, vertices_2d: verts_2d, faces_2d, edge_pairs: Vec::new(), engine_used: format!("MST-Seam+61 + {} parts", cfg.mode) })
+    let edge_pairs = build_edge_pairs(&pieces);
+    Ok(PapercraftUnfoldResult { pieces, metrics, parts: parts_meta, face_pieces, vertices_2d: verts_2d, faces_2d, edge_pairs, engine_used: format!("MST-Seam+61 + {} parts", cfg.mode) })
 }
 
 #[cfg(test)]
@@ -1323,4 +1325,26 @@ mod tests {
             }
         }
     }
+}
+
+// [EDGE-PAIRS1] пары парных отрезков реза: (сквозной индекс начала пробега, то же у второй стороны).
+// Сквозной индекс = позиция в конкатенации cut_lines всех деталей по порядку pieces.
+fn build_edge_pairs(pieces: &[PapercraftPiece]) -> Vec<(usize, usize)> {
+    let mut first: HashMap<usize, usize> = HashMap::new();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut g = 0usize;
+    for p in pieces {
+        let mut prev: Option<usize> = None;
+        for &id in &p.cut_edge_ids {
+            if prev != Some(id) {
+                match first.get(&id) {
+                    Some(&g0) => out.push((g0, g)),
+                    None => { first.insert(id, g); }
+                }
+            }
+            prev = Some(id);
+            g += 1;
+        }
+    }
+    out
 }

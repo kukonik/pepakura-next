@@ -475,6 +475,7 @@ const islandColors = [
 let pieces2D = [];
 let view2D = { scale: 1, offsetX: 0, offsetY: 0, isDragging: false, lastX: 0, lastY: 0 };
 let hoveredFace2D: number = -1; // [HOVER-2D1] индекс грани под курсором на 2D-развёртке
+let hoveredCutId2D: number = -1; // [CUT-PAIR1]
 const hoveredFaceSync = ref<number>(-1);
 const facePieces3D = ref<number[]>([]); // [SEAM3D1] // [HOVER-SYNC1] синхронный индекс грани 2D <-> 3D
 const onHoverFace3D = (fi: number) => { if (hoveredFace2D !== fi) { hoveredFace2D = fi; draw2D(); } }; // [HOVER-SYNC1]
@@ -1050,6 +1051,10 @@ const draw2D78 = () => {
       ctx.restore();
     }
   }
+  // [CUT-PAIR1] подсветка реза под курсором и его парной стороны (одинаковый cut_edge_id)
+  if (hoveredCutId2D >= 0) { ctx.save(); ctx.strokeStyle = '#ff00ff'; ctx.fillStyle = '#ff00ff'; ctx.lineWidth = 4; ctx.lineCap = 'round'; const runs: any[] = []; ctx.beginPath(); (pieces || []).forEach((p: any) => { const ids: any = p.cut_edge_ids || []; let cur: any = null; (p.cut_lines || []).forEach((s: any, i: number) => { if (ids[i] === hoveredCutId2D) { ctx.moveTo(tx(s[0][0]), ty(s[0][1])); ctx.lineTo(tx(s[1][0]), ty(s[1][1])); if (!cur || cur.last !== i - 1) { cur = { sx: 0, sy: 0, n: 0, last: i }; runs.push(cur); } cur.sx += tx((s[0][0] + s[1][0]) / 2); cur.sy += ty((s[0][1] + s[1][1]) / 2); cur.n++; cur.last = i; } }); }); ctx.stroke();
+    if (runs.length >= 2) { const a: any = runs[0], b: any = runs[1]; const ax = a.sx / a.n, ay = a.sy / a.n, bx = b.sx / b.n, by = b.sy / b.n; const ang = Math.atan2(by - ay, bx - ax); const head = (x: number, y: number, th: number) => { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 14 * Math.cos(th - 0.4), y - 14 * Math.sin(th - 0.4)); ctx.lineTo(x - 14 * Math.cos(th + 0.4), y - 14 * Math.sin(th + 0.4)); ctx.closePath(); ctx.fill(); }; ctx.lineWidth = 2; ctx.setLineDash([8, 5]); ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.setLineDash([]); head(bx, by, ang); head(ax, ay, ang + Math.PI); }
+    ctx.restore(); } // [CUT-PAIR2] стрелка между парными сторонами реза
   // [PAG-2] рамки страниц A4 + номера страниц (постраничный вид)
   { const wasMs55: any = (window as any).__unfoldMs55; if ((window as any).__unfoldT055 > 0 && !wasMs55) { (window as any).__unfoldMs55 = Math.round(performance.now() - (window as any).__unfoldT055); console.log("[SPD-2] развёртка: " + ((window as any).__unfoldMs55 / 1000).toFixed(1) + " с"); } } // [SPD-1]+[FIX72]
   (window as any).__viewAspect55 = ctx.canvas.width / Math.max(1, ctx.canvas.height); // [PAG-4] аспект области 2D для раскладки
@@ -1535,6 +1540,9 @@ onMounted(() => {
     if (pNo !== hoveredPageBtn) { hoveredPageBtn = pNo; canvas.style.cursor = pNo >= 0 ? 'pointer' : 'grab'; draw2D(); }
     if (pNo >= 0) return;
     const hit = pickFace2D(mx, my);
+    let cutId = -1; // [CUT-PAIR1]
+    { const xf: any = xform2D; if (xf && pieces2D) { const wx = (mx - xf.ox - xf.pad) / xf.totalScale + xf.minX; const wy = (my - xf.oy - xf.pad) / xf.totalScale + xf.minY; let best = 6 / xf.totalScale; (pieces2D || []).forEach((p: any) => { const ids: any = p.cut_edge_ids || []; (p.cut_lines || []).forEach((s: any, i: number) => { if (ids[i] === undefined) return; const dx = s[1][0] - s[0][0], dy = s[1][1] - s[0][1]; const l2 = dx * dx + dy * dy; let u = l2 > 0 ? ((wx - s[0][0]) * dx + (wy - s[0][1]) * dy) / l2 : 0; u = Math.max(0, Math.min(1, u)); const d = Math.hypot(s[0][0] + u * dx - wx, s[0][1] + u * dy - wy); if (d < best) { best = d; cutId = ids[i]; } }); }); } }
+    if (cutId !== hoveredCutId2D) { hoveredCutId2D = cutId; draw2D(); }
     if (hit !== hoveredFace2D) { hoveredFace2D = hit; hoveredFaceSync.value = hit; canvas.style.cursor = hit >= 0 ? 'pointer' : 'grab'; draw2D(); }
   });
   window.addEventListener('keydown', (e) => { if (e.key === 'Tab' && document.activeElement?.tagName !== 'INPUT') { e.preventDefault(); drawerOpen.value = !drawerOpen.value; } });
