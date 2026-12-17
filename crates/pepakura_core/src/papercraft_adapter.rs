@@ -24,6 +24,8 @@ pub struct PapercraftPiece {
     pub outline_2d: Vec<[f64; 2]>,
     pub fold_lines: Vec<[[f64; 2]; 2]>,
     pub cut_lines: Vec<[[f64; 2]; 2]>,
+    #[serde(default)]
+    pub cut_edge_ids: Vec<usize>,
     // [82-A] принадлежность части модели
     #[serde(default)]
     pub part_id: u32,
@@ -93,6 +95,7 @@ pub struct PapercraftUnfoldResult {
     #[serde(default)] pub vertices_2d: Vec<[f64; 2]>,
     /// [TEX-B] грань -> 3 индекса в vertices_2d (формат старого фронта)
     #[serde(default)] pub faces_2d: Vec<[u32; 3]>,
+    #[serde(default)] pub edge_pairs: Vec<(usize, usize)>,
 }
 
 // ---------- векторные хелперы ----------
@@ -418,7 +421,7 @@ pub fn unfold_with_papercraft(mesh: &Mesh) -> Result<PapercraftUnfoldResult, Str
     }
 
     seam_audit_v1("plain", mesh.faces.len(), &pieces, &verts_2d, &faces_2d);
-    Ok(PapercraftUnfoldResult { pieces, metrics, parts: Vec::new(), face_pieces, vertices_2d: verts_2d, faces_2d, engine_used: "MST-Seam+61 (papercraft)".to_string() })
+    Ok(PapercraftUnfoldResult { pieces, metrics, parts: Vec::new(), face_pieces, vertices_2d: verts_2d, faces_2d, edge_pairs: Vec::new(), engine_used: "MST-Seam+61 (papercraft)".to_string() })
 }
 
 fn seam_audit_v1(
@@ -985,7 +988,7 @@ fn unfold_island(
     let face_ids: Vec<u32> = island_faces.iter()
         .filter(|&f| face2d.contains_key(f)) // [SEAM-FIX3] placed faces only
         .map(|&f| f as u32).collect();
-    let piece = PapercraftPiece { id: piece_id, face_ids, outline_2d, fold_lines, cut_lines, part_id: 0, part: String::new() }; // [82-A] part заполнит unfold_with_papercraft_parts
+    let piece = PapercraftPiece { id: piece_id, face_ids, outline_2d, fold_lines, cut_lines, cut_edge_ids: Vec::new(), part_id: 0, part: String::new() }; // [82-A] part заполнит unfold_with_papercraft_parts
     (piece, tabs, face2d)
 }
 
@@ -1215,7 +1218,7 @@ pub fn unfold_with_papercraft_parts(mesh: &Mesh, cfg: &PartsConfig) -> Result<Pa
     let mut face_pieces: Vec<u32> = vec![0; nf];
     for p in &pieces { for &f in &p.face_ids { if (f as usize) < nf { face_pieces[f as usize] = p.id; } } }
     seam_audit_v1("parts-final", mesh.faces.len(), &pieces, &verts_2d, &faces_2d);
-    Ok(PapercraftUnfoldResult { pieces, metrics, parts: parts_meta, face_pieces, vertices_2d: verts_2d, faces_2d, engine_used: format!("MST-Seam+61 + {} parts", cfg.mode) })
+    Ok(PapercraftUnfoldResult { pieces, metrics, parts: parts_meta, face_pieces, vertices_2d: verts_2d, faces_2d, edge_pairs: Vec::new(), engine_used: format!("MST-Seam+61 + {} parts", cfg.mode) })
 }
 
 #[cfg(test)]

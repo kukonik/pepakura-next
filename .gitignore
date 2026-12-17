@@ -48,3 +48,4 @@ services/ai_worker/Hunyuan3D-2/assets/
 services/ai_worker/Hunyuan3D-2/docs/
 services/ai_worker/TripoSR/figures/
 services/ai_worker/TripoSR/examples/
+*.bak-*

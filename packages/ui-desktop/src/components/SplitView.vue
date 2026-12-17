@@ -1,64 +1,72 @@
 <template>
-  <div style="display: flex; height: 100vh; background: #ffffff; color: #ccc; font-family: sans-serif;">
-    <div style="flex: 1; border-right: 1px solid #333;">
-      <ModelViewer3D :meshData="objData" :mtlData="mtlData" :textureMap="textureMap" :showWireframe="showWireframe3D" />
+  <!-- [UI-BARS1] 4 панели: сверху — основные, слева — 3D, справа — 2D, снизу — информация -->
+  <div :class="'theme-' + themeMode" style="display: flex; flex-direction: column; height: 100vh; background: #18181b; color: #ccc; font-family: sans-serif;">
+    <!-- [UI-BARS4] ручки выдвижных панелей поверх канвасов -->
+    <button @click="toggleTopBar" style="position: fixed; top: 0px; left: 50%; transform: translateX(-50%); z-index: 61; border: 1px solid #3a3a3e; background: #252526; color: #ccc; cursor: pointer; padding: 1px 16px; font-size: 12px; border-radius: 0 0 8px 8px;">{{ topOpen ? '▲' : '▼' }}</button>
+    <button @click="toggleLeftBar" style="position: fixed; top: 50%; left: 0px; transform: translateY(-50%); z-index: 61; border: 1px solid #3a3a3e; background: #252526; color: #ccc; cursor: pointer; padding: 14px 1px; font-size: 12px; border-radius: 0 8px 8px 0;">{{ leftOpen ? '◀' : '▶' }}</button>
+    <button @click="toggleRightBar" style="position: fixed; top: 50%; right: 0px; transform: translateY(-50%); z-index: 61; border: 1px solid #3a3a3e; background: #252526; color: #ccc; cursor: pointer; padding: 14px 1px; font-size: 12px; border-radius: 8px 0 0 8px;">{{ rightOpen ? '▶' : '◀' }}</button>
+    <button @click="toggleBottomBar" style="position: fixed; bottom: 0px; left: 50%; transform: translateX(-50%); z-index: 61; border: 1px solid #3a3a3e; background: #252526; color: #ccc; cursor: pointer; padding: 1px 16px; font-size: 12px; border-radius: 8px 8px 0 0;">{{ bottomOpen ? '▼' : '▲' }}</button>
+    <div :style="{ transform: topOpen ? 'translateY(0)' : 'translateY(-105%)' }" style="position: fixed; top: 0px; left: 0px; right: 0px; z-index: 60; display: flex; gap: 8px; align-items: center; padding: 22px 10px 8px 10px; background: #252526; border-bottom: 1px solid #333; flex-wrap: wrap; transition: transform 0.2s ease;">
+      <button @click="handleLoadObj" style="padding: 7px 12px; cursor: pointer; background: #0e639c; color: white; border: none; border-radius: 6px; font-size: 12px;">📂 Загрузить .obj</button>
+      <button @click="doUnfold" :disabled="!objData || isUnfolding" style="padding: 7px 12px; cursor: pointer; background: #333; color: white; border: 1px solid #555; border-radius: 6px; font-size: 12px;">{{ isUnfolding ? 'Обработка...' : 'Развернуть (MST-Seam)' }}</button>
+      <input v-model.number="simplifyTarget" type="number" min="100" max="200000" step="100" title="Целевое число треугольников (100-200000)" style="width: 130px; padding: 6px; background: #1e1e1e; color: #fff; border: 1px solid #555; border-radius: 6px; font-size: 12px;" />
+      <button @click="doSimplify" :disabled="!objData || isSimplifying" style="padding: 7px 12px; cursor: pointer; background: #1e5a3a; color: #fff; border: 1px solid #2e7a54; border-radius: 6px; font-size: 12px;">{{ isSimplifying ? 'Уменьшение...' : 'Уменьшить полигоны' }}</button>
+      <button v-if="originalObjData" @click="doRestoreOriginal" style="padding: 7px 12px; cursor: pointer; background: #5a4a1e; color: #fff; border: 1px solid #7a6a2e; border-radius: 6px; font-size: 12px;">Вернуть оригинал</button>
+      <button @click="handleExport" style="padding: 7px 12px; cursor: pointer; background: #0e639c; color: white; border: none; border-radius: 6px; font-size: 12px;">📄 Экспорт PDF</button>
+      <button @click="exportPdfPages55" style="padding: 7px 12px; cursor: pointer; background: #1e80ff; color: white; border: none; border-radius: 6px; font-size: 12px;">🖨 PDF текстурный (A4)</button>
+      <button @click="callOrchestrator" :disabled="!objData || isAiThinking" style="padding: 7px 12px; cursor: pointer; background: #5a1e1e; color: white; border: 1px solid #771e1e; border-radius: 6px; font-size: 12px;">{{ isAiThinking ? 'AI думает...' : '🤖 AI Анализ' }}</button>
+      <span style="flex: 1;"></span>
+      <div style="display: flex; gap: 2px; background: rgba(128,128,128,0.14); padding: 2px; border-radius: 7px;">
+        <button class="pepa-hud-btn" :class="{ active: leftOpen }" @click="toggleLeftBar" title="Панель 3D">◧ 3D</button>
+        <button class="pepa-hud-btn" :class="{ active: rightOpen }" @click="toggleRightBar" title="Панель 2D">◨ 2D</button>
+        <button class="pepa-hud-btn" :class="{ active: bottomOpen }" @click="toggleBottomBar" title="Инфо-панель">ℹ</button>
+      </div>
+      <div style="display: flex; gap: 2px; background: rgba(128,128,128,0.14); padding: 2px; border-radius: 7px;">
+        <button class="pepa-hud-btn" :class="{ active: viewMode === 'split' }" @click="setViewMode('split')">3D+2D</button>
+        <button class="pepa-hud-btn" :class="{ active: viewMode === '3d' }" @click="setViewMode('3d')">3D</button>
+        <button class="pepa-hud-btn" :class="{ active: viewMode === '2d' }" @click="setViewMode('2d')">2D</button>
+      </div>
+      <button class="pepa-hud-btn" @click="toggleTheme">{{ themeMode === 'dark' ? '☀ Светлая' : '☾ Тёмная' }}</button>
     </div>
-
-    <div style="flex: 1; border-right: 1px solid #333; display: flex; flex-direction: column; background: #ffffff;">
-      <div style="padding: 10px; border-bottom: 1px solid #333; display: flex; gap: 10px; align-items: center;">
-        <span style="font-size: 14px; font-weight: bold;">2D Развёртка</span>
-        <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;">
-          <input type="checkbox" v-model="showWireframe3D"> Сетка 3D
-        </label>
-        <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;">
-          <input type="checkbox" v-model="showWireframe2D" @change="draw2D" checked> Сетка 2D
-        </label>
-        <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;">
-          <input type="checkbox" v-model="showIslands2D" @change="draw2D" checked> Острова
-        </label>
-        <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;">
-          Части:
-          <select v-model="partsMode" style="font-size: 12px; background: #333; color: #ccc; border: 1px solid #555;">
-            <option value="auto">авто</option>
-            <option value="materials">из файла</option>
-            <option value="off">выкл</option>
-          </select>
-        </label>
+    <div style="flex: 1; display: flex; min-height: 0;">
+      <div :style="{ transform: leftOpen ? 'translateX(0)' : 'translateX(-105%)' }" style="position: fixed; top: 0px; bottom: 0px; left: 0px; width: 185px; z-index: 60; overflow-y: auto; background: #252526; border-right: 1px solid #333; padding-left: 18px; transition: transform 0.2s ease;">
+        <div style="width: 170px; height: 100%; padding: 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px;">
+          <span style="font-size: 12px; font-weight: bold;">3D Модель</span>
+          <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;"><input type="checkbox" v-model="showWireframe3D"> Сетка</label>
+        </div>
       </div>
-      <div style="flex: 1; position: relative;">
-        <canvas ref="canvas2D" style="width: 100%; height: 100%;"></canvas>
+      <div style="flex: 1; display: flex; min-width: 0;">
+        <div v-show="viewMode !== '2d'" :style="viewMode === 'split' ? 'flex: 1 1 50%; border-right: 1px solid #333;' : 'flex: 1 1 100%;'" style="min-width: 0; overflow: hidden; position: relative;">
+          <div v-if="isDraggingObj3D" style="position: absolute; inset: 8px; z-index: 45; border: 2px dashed #38bdf8; border-radius: 10px; background: rgba(14,165,233,0.14); display: flex; align-items: center; justify-content: center; pointer-events: none; color: #e0f2fe; font-size: 14px; font-weight: 600;">Отпустите .obj файл для загрузки в 3D</div>
+          <ModelViewer3D :meshData="objData" :mtlData="mtlData" :textureMap="textureMap" :showWireframe="showWireframe3D" :hoveredFace="hoveredFaceSync" :selectedFaces="selectedPieceFaces3D" :facePieces="facePieces3D" :bgColor="themeMode === 'dark' ? '#1e1e1e' : '#e5e7eb'" @hover-face="onHoverFace3D" @click-face="onClickFace3D" />
+        </div>
+        <div v-show="viewMode !== '3d'" :style="viewMode === 'split' ? 'flex: 1 1 50%;' : 'flex: 1 1 100%;'" style="min-width: 0; overflow: hidden; display: flex; flex-direction: column; background: #ffffff;">
+          <div style="flex: 1; position: relative;">
+            <canvas ref="canvas2D" @wheel="handle2DWheel" style="width: 100%; height: 100%; display: block;"></canvas>
+          </div>
+        </div>
+      </div>
+      <div :style="{ transform: rightOpen ? 'translateX(0)' : 'translateX(105%)' }" style="position: fixed; top: 0px; bottom: 0px; right: 0px; width: 205px; z-index: 60; overflow-y: auto; background: #252526; border-left: 1px solid #333; padding-right: 18px; transition: transform 0.2s ease;">
+        <div style="width: 190px; height: 100%; padding: 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px;">
+          <span style="font-size: 12px; font-weight: bold;">2D Развёртка</span>
+          <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;"><input type="checkbox" v-model="showWireframe2D" @change="draw2D"> Сетка</label>
+          <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;"><input type="checkbox" v-model="showIslands2D" @change="draw2D"> Острова</label>
+          <label style="font-size: 12px; display: flex; flex-direction: column; gap: 4px;">Части:
+            <select v-model="partsMode" style="font-size: 12px; background: #333; color: #ccc; border: 1px solid #555; border-radius: 6px; padding: 4px;">
+              <option value="auto">авто</option>
+              <option value="materials">из файла</option>
+              <option value="off">выкл</option>
+            </select>
+          </label>
+        </div>
       </div>
     </div>
-
-    <div style="width: 300px; display: flex; flex-direction: column; padding: 20px; background: #252526;">
-      <button @click="handleLoadObj" style="padding: 10px; margin-bottom: 10px; cursor: pointer; background: #0e639c; color: white; border: none; width: 100%;">
-        Загрузить .obj файл
-      </button>
-      <button @click="doUnfold" :disabled="!objData || isUnfolding" style="padding: 10px; margin-bottom: 10px; cursor: pointer; background: #333; color: white; border: 1px solid #555; width: 100%;">
-        {{ isUnfolding ? 'Обработка...' : 'Развернуть (MST-Seam)' }}
-      </button>
-      <!-- SIMPLIFY-1A v1 ui -->
-      <div style="border: 1px solid #555; border-radius: 4px; padding: 8px; margin-bottom: 10px; background: #2a2a2a;">
-        <label style="display: block; font-size: 12px; color: #ccc; margin-bottom: 4px;">Целевое число треугольников (100-200000)</label>
-        <input v-model.number="simplifyTarget" type="number" min="100" max="200000" step="100" style="width: 100%; padding: 6px; margin-bottom: 6px; background: #1e1e1e; color: #fff; border: 1px solid #555; border-radius: 3px; box-sizing: border-box;" />
-        <button @click="doSimplify" :disabled="!objData || isSimplifying" style="padding: 10px; cursor: pointer; background: #1e5a3a; color: #fff; border: 1px solid #2e7a54; width: 100%;">
-          {{ isSimplifying ? 'Уменьшение...' : 'Уменьшить полигоны' }}
-        </button>
-        <button v-if="originalObjData" @click="doRestoreOriginal" style="padding: 8px; margin-top: 6px; cursor: pointer; background: #5a4a1e; color: #fff; border: 1px solid #7a6a2e; width: 100%;">Вернуть оригинал</button>
-        <div v-if="simplifyInfo" style="font-size: 12px; color: #99ccff; margin-top: 6px; font-family: monospace; word-break: break-word;">{{ simplifyInfo }}</div>
-      </div>
-      <button @click="callOrchestrator" :disabled="!objData || isAiThinking" style="padding: 10px; margin-bottom: 20px; cursor: pointer; background: #5a1e1e; color: white; border: 1px solid #771e1e; width: 100%;">
-        {{ isAiThinking ? 'AI думает...' : '🤖 AI Анализ геометрии' }}
-      </button>
-<button @click="handleExport" style="padding: 10px; margin-bottom: 10px; cursor: pointer; background: #0e639c; color: white; border: none; width: 100%;">📄 Экспорт PDF</button>
-<button @click="exportPdfPages55" style="padding: 10px; margin-bottom: 20px; cursor: pointer; background: #1e80ff; color: white; border: none; width: 100%;">🖨 PDF текстурный (A4)</button>
-
-      <div style="flex: 1; overflow: auto; background: #ffffff; padding: 10px; border-radius: 4px; font-family: monospace; font-size: 12px;">
-        <div v-if="rustResult" style="color: #9cdcfe; margin-bottom: 10px; white-space: pre-wrap;">{{ rustResult }}</div>
-        <div v-if="aiError" style="color: #f48771; margin-bottom: 10px; white-space: pre-wrap;">AI Ошибка: {{ aiError }}</div>
-        <div v-if="aiResult" style="color: #b5cea8; margin-bottom: 10px; white-space: pre-wrap;">🤖 AI Ответ:\n{{ aiResult }}</div>
-        <div v-if="!objData" style="color: #666;">Файл не загружен</div>
-      </div>
+    <div :style="{ transform: bottomOpen ? 'translateY(0)' : 'translateY(105%)' }" style="position: fixed; bottom: 0px; left: 0px; right: 0px; z-index: 60; max-height: 140px; overflow-y: auto; background: #252526; border-top: 1px solid #333; padding: 6px 10px 22px 10px; font-family: monospace; font-size: 11px; transition: transform 0.2s ease;">
+      <div v-if="!objData" style="color: #666;">Файл не загружен</div>
+      <div v-if="simplifyInfo" style="color: #99ccff;">{{ simplifyInfo }}</div>
+      <div v-if="rustResult" style="color: #9cdcfe; white-space: pre-wrap;">{{ rustResult }}</div>
+      <div v-if="aiError" style="color: #f48771;">AI Ошибка: {{ aiError }}</div>
+      <div v-if="aiResult" style="color: #b5cea8; white-space: pre-wrap;">🤖 {{ aiResult }}</div>
     </div>
   </div>
 </template>
@@ -69,8 +77,144 @@ import { initCam, applyCam, autoFitCam } from '../cam.js';
 import { unref,  ref, nextTick, onMounted, watch, reactive } from 'vue';
 const unfoldData = ref(null);
 import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWebview } from '@tauri-apps/api/webview'; import { getCurrentWindow } from '@tauri-apps/api/window'; // [DND-TEX4]
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { readTextFile, readFile } from '@tauri-apps/plugin-fs';
+// [DND-V7B] drag&drop .obj: сырые слушатели tauri://drag-* (webview + окно) -> loadObjFromPath
+if (!(window as any).__pepaDndInit) { (window as any).__pepaDndInit = true; } // [DND-V7B] глушим старый блок [DND-WHEEL2]/[DND-DIAG5]
+if (!(window as any).__pepaDndV7b) {
+  (window as any).__pepaDndV7b = true;
+  const __pepaGetOv = (): HTMLDivElement => {
+    let ov = document.getElementById('pepa-dnd-overlay') as HTMLDivElement | null;
+    if (!ov) {
+      ov = document.createElement('div');
+      ov.id = 'pepa-dnd-overlay';
+      ov.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;display:none;align-items:center;justify-content:center;background:rgba(14,99,156,0.25);border:3px dashed #0e639c;color:#ffffff;font:600 20px sans-serif;z-index:9999;pointer-events:none;';
+      ov.textContent = 'Отпустите файл .obj — модель загрузится с материалами';
+      document.body.appendChild(ov);
+    }
+    return ov as HTMLDivElement;
+  };
+  const __pepaShowOv = (on: boolean) => { try { __pepaGetOv().style.display = on ? 'flex' : 'none'; } catch (err) { console.log('[DND-V7B] ov:', err); } };
+  const __pepaDebug = (msg: string) => { try { rustResult.value = '[DND] ' + msg; } catch (err) { console.log('[DND-V7B]', msg); } };
+  let __pepaLastDrop = 0;
+  const __pepaDrop = async (paths: string[]) => {
+    const now = Date.now();
+    if (now - __pepaLastDrop < 600) return;
+    __pepaLastDrop = now;
+    try {
+      if (!paths || !paths.length) { __pepaDebug('drop: список файлов пуст'); return; }
+      const objFile = (paths.find((p: string) => String(p).toLowerCase().endsWith('.obj')) || paths[0]) as string;
+      __pepaDebug('drop: ' + objFile);
+      console.log('[DND-V7B] drop:', objFile);
+      if (viewMode.value === '2d' && typeof setViewMode === 'function') await setViewMode('split');
+      await loadObjFromPath(objFile);
+      __pepaDebug('загружено: ' + objFile);
+    } catch (e: any) {
+      __pepaDebug('ошибка drop: ' + String(e));
+    }
+  };
+  (async () => {
+    try {
+      const wv: any = getCurrentWebview() as any;
+      await wv.listen('tauri://drag-enter', () => { console.log('[DND-V7B] evt: enter'); __pepaShowOv(true); });
+      await wv.listen('tauri://drag-over', () => { __pepaShowOv(true); });
+      await wv.listen('tauri://drag-leave', () => { console.log('[DND-V7B] evt: leave'); __pepaShowOv(false); });
+      await wv.listen('tauri://drag-drop', (e: any) => {
+        console.log('[DND-V7B] evt: drop');
+        const p: any = (e && e.payload) || {};
+        const paths: string[] = Array.isArray(p) ? p : (p.paths || []);
+        __pepaShowOv(false);
+        __pepaDrop(paths);
+      });
+      console.log('[DND-V7B] raw-слушатели tauri://drag-* (webview) установлены');
+      try {
+        const win: any = getCurrentWindow() as any;
+        await win.listen('tauri://drag-drop', (e2: any) => {
+          console.log('[DND-V7B] evt: drop (window-target)');
+          const p2: any = (e2 && e2.payload) || {};
+          const ps: string[] = Array.isArray(p2) ? p2 : (p2.paths || []);
+          __pepaDrop(ps);
+        });
+        console.log('[DND-V7B] raw-слушатель (окно) установлен');
+      } catch (e2: any) { console.log('[DND-V7B] window-probe недоступен:', e2); }
+      setTimeout(() => { __pepaDebug('слушатель установлен — тащи .obj на окно'); }, 400);
+    } catch (e: any) {
+      console.log('[DND-V7B] слушатели недоступны:', e);
+      __pepaDebug('слушатели недоступны: ' + String(e));
+    }
+  })();
+  setTimeout(() => { if (typeof resize2D === 'function') { window.addEventListener('resize', () => { try { resize2D(); } catch (err) {} }); } }, 0);
+}
+// [DND-V8] HTML5 drag&drop (при dragDropEnabled:false): drop -> File.path -> loadObjFromPath, фолбэк - по содержимому
+if (!(window as any).__pepaDndV8Html) {
+  (window as any).__pepaDndV8Html = true;
+  const __pepaOv = (): HTMLDivElement => {
+    let ov = document.getElementById('pepa-dnd-overlay') as HTMLDivElement | null;
+    if (!ov) {
+      ov = document.createElement('div');
+      ov.id = 'pepa-dnd-overlay';
+      ov.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;display:none;align-items:center;justify-content:center;background:rgba(14,99,156,0.25);border:3px dashed #0e639c;color:#ffffff;font:600 20px sans-serif;z-index:9999;pointer-events:none;';
+      ov.textContent = 'Отпустите файл .obj — модель загрузится с материалами';
+      document.body.appendChild(ov);
+    }
+    return ov as HTMLDivElement;
+  };
+  const __pepaOvShow = (on: boolean) => { try { __pepaOv().style.display = on ? 'flex' : 'none'; } catch (err) {} };
+  const __pepaLog = (msg: string) => { try { rustResult.value = '[DND] ' + msg; } catch (err) { console.log('[DND-V8]', msg); } };
+  const __pepaFiles = async (files: File[]) => {
+    try {
+      if (!files || !files.length) return;
+      const paths: string[] = [];
+      for (const fl of files) { const p = (fl as any).path; if (p && typeof p === 'string' && p.length > 0) paths.push(p); }
+      if (paths.length) {
+        console.log('[DND-V8] html-drop с путями:', paths.join(', '));
+        if (viewMode.value === '2d' && typeof setViewMode === 'function') await setViewMode('split');
+        const objP = (paths.find((x: string) => x.toLowerCase().endsWith('.obj')) || paths[0]) as string;
+        __pepaLog('drop: ' + objP);
+        await loadObjFromPath(objP);
+        __pepaLog('загружено: ' + objP);
+        return;
+      }
+      const objF = files.find((fl: File) => /\.obj$/i.test(fl.name));
+      if (!objF) { __pepaLog('в перетащенном нет .obj файла'); return; }
+      console.log('[DND-V8] пути недоступны, читаю содержимое');
+      // [DND-V14] фолбэк: obj -> mtl -> текстуры из перетащенных картинок
+      objData.value = await objF.text();
+      const mtlF = files.find((fl: File) => /\.mtl$/i.test(fl.name));
+      if (mtlF) mtlData.value = await mtlF.text();
+      const imgs = files.filter((fl: File) => /\.(png|jpe?g|bmp|webp|gif)$/i.test(fl.name));
+      if (imgs.length) {
+        const tm: Record<string, string> = {};
+        for (const im of imgs) {
+          try {
+            tm[im.name] = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(r.error); r.readAsDataURL(im); });
+          } catch (err) { console.log('[DND-V14] текстура не прочитана:', im.name); }
+        }
+        await new Promise<void>((r) => setTimeout(() => r(), 300));
+        textureMap.value = tm;
+        console.log('[DND-V14] текстуры:', Object.keys(tm).join(', '));
+      }
+      if (viewMode.value === '2d' && typeof setViewMode === 'function') await setViewMode('split');
+      __pepaLog('загружено из содержимого: ' + objF.name);
+    } catch (e: any) {
+      __pepaLog('ошибка html-drop: ' + String(e));
+    }
+  };
+  window.addEventListener('dragenter', (e: any) => { try { e.preventDefault(); __pepaOvShow(true); } catch (err) {} });
+  window.addEventListener('dragover', (e: any) => { try { e.preventDefault(); __pepaOvShow(true); } catch (err) {} });
+  window.addEventListener('dragleave', (e: any) => { try { if (!e.relatedTarget) __pepaOvShow(false); } catch (err) {} });
+  window.addEventListener('drop', (e: any) => {
+    try {
+      e.preventDefault(); e.stopPropagation();
+      __pepaOvShow(false);
+      const fl = Array.from((e.dataTransfer && e.dataTransfer.files) || []) as File[];
+      console.log('[DND-V8] drop, файлов:', fl.length);
+      __pepaFiles(fl);
+    } catch (err) { console.log('[DND-V8] drop err:', err); }
+  }, true); // [DND-V13] capture-фаза: drop не перехватывается элементами UI
+  console.log('[DND-V8] HTML5 drag&drop слушатели установлены');
+}
 import ModelViewer3D from './ModelViewer3D.vue';
 
 function arrayBufferToBase64(buffer) {
@@ -103,6 +247,40 @@ const showWireframe3D = ref(false); // [WIRE-TOGGLE1]
 const showWireframe2D = ref(true);
 const showIslands2D = ref(true);
 const partsMode = ref('auto'); // [82-A] режим разбиения на части
+const drawerOpen = ref(false); // [UI-FULL1] скрытая панель управления
+const viewMode = ref<'split' | '3d' | '2d'>('split'); // [UI-FULL1] режимы
+const themeMode = ref<'dark' | 'light'>('dark'); // [UI-FULL1] тема
+let pageZoomBtns: Array<{ no: number; x: number; y: number; w: number; h: number; pg: any; pw: number; ph: number }> = [];
+let hoveredPageBtn: number = -1;
+let zoomedPageNo: number = -1;
+const fitAll2D = () => { zoomedPageNo = -1; view2D.scale = 1; view2D.offsetX = 0; view2D.offsetY = 0; draw2D(); };
+const zoomToPageA4 = (pg: any, pw: number, ph: number) => {
+  if (!xform2D || !canvas2D.value) return;
+  if (zoomedPageNo === pg.no) { fitAll2D(); return; }
+  const W = canvas2D.value.width, H = canvas2D.value.height;
+  const baseScale = xform2D.totalScale / Math.max(1e-9, view2D.scale || 1);
+  const targetTotal = Math.min((W - 48) / Math.max(1e-9, pw), (H - 48) / Math.max(1e-9, ph));
+  const newScale = Math.max(0.1, Math.min(20, targetTotal / Math.max(1e-9, baseScale)));
+  const ts = baseScale * newScale;
+  view2D.scale = newScale;
+  view2D.offsetX = (W - pw * ts) / 2 - (pg.x - xform2D.minX) * ts - xform2D.pad;
+  view2D.offsetY = (H - ph * ts) / 2 - (pg.y - xform2D.minY) * ts - xform2D.pad;
+  zoomedPageNo = pg.no;
+  draw2D();
+};
+const setViewMode = async (mode: 'split' | '3d' | '2d') => {
+  viewMode.value = mode; await nextTick(); window.dispatchEvent(new Event('resize')); if (mode !== '3d') draw2D(); setTimeout(() => { window.dispatchEvent(new Event('resize')); if (mode !== '3d') draw2D(); }, 260); // [UI-BARS6]
+};
+const leftOpen = ref(false); // [UI-BARS5] выдвижная левая панель
+const rightOpen = ref(false); // [UI-BARS5] выдвижная правая панель
+const bottomOpen = ref(false); // [UI-BARS5] выдвижная нижняя панель
+const topOpen = ref(false); // [UI-BARS5] выдвижная верхняя панель
+const toggleLeftBar = () => { leftOpen.value = !leftOpen.value; setTimeout(() => window.dispatchEvent(new Event('resize')), 230); }; // [UI-BARS5]
+const toggleRightBar = () => { rightOpen.value = !rightOpen.value; setTimeout(() => window.dispatchEvent(new Event('resize')), 230); }; // [UI-BARS5]
+const toggleBottomBar = () => { bottomOpen.value = !bottomOpen.value; setTimeout(() => window.dispatchEvent(new Event('resize')), 230); }; // [UI-BARS5]
+const toggleTopBar = () => { topOpen.value = !topOpen.value; setTimeout(() => window.dispatchEvent(new Event('resize')), 230); }; // [UI-BARS5]
+const toggleTheme = () => { themeMode.value = themeMode.value === 'dark' ? 'light' : 'dark'; draw2D(); };
+const togglePanel = async () => { drawerOpen.value = !drawerOpen.value; await nextTick(); window.dispatchEvent(new Event('resize')); }; // [UI-FULL2]
 
 let vertices2D: number[][] = [];
 let faces2D: number[][] = [];
@@ -116,68 +294,70 @@ let lastMetrics = {
   total_area: 0
 };
 
-const handleLoadObj = async () => {
+const isDraggingObj3D = ref(false); // [DND-WHEEL1]
+const loadObjFromPath = async (filePath: string) => { // [DND-WHEEL1]
+  filePath = String(filePath || '').replace(/^\\\\\?\\/, ''); // [DND-DIAG5]
+  if (!filePath) return;
+  if (!filePath.toLowerCase().endsWith('.obj')) {
+    rustResult.value = 'Поддерживаются только .obj файлы (получен: ' + filePath + ')';
+    return;
+  }
   objData.value = '';
+  mtlData.value = null;
+  textureMap.value = {};
   rustResult.value = '';
   aiError.value = '';
   aiResult.value = '';
   try {
-    const filePath = await open({
-      multiple: false,
-      filters: [{ name: '3D Models', extensions: ['obj'] }]
-    });
-    if (!filePath) return;
-    const text = await readTextFile(filePath as string);
+    const text = await readTextFile(filePath);
     objData.value = text;
-      console.log("[VUE LOAD] readTextFile returned. Length:", text?.length, "Snippet:", text?.substring(0, 100));
+    console.log('[VUE LOAD] readTextFile returned. Length:', text?.length);
     const mtlMatch = text.match(/mtllib\s+(.+)/);
     if (mtlMatch) {
-        const objDir = (filePath as string).substring(
-          0,
-          Math.max(
-            (filePath as string).lastIndexOf('\\'),
-            (filePath as string).lastIndexOf('/')
-          ) + 1
-        );
+      const objDir = filePath.substring(0, Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/')) + 1);
       const mtlPath = objDir + mtlMatch[1].trim();
       try {
         const mtlText = await readTextFile(mtlPath);
         const lines = mtlText.split(/\r?\n/);
         let currentMtl: string | null = null;
-        const texCache: Record<string, string>  = reactive({});
-        mtlData.value = mtlText; // [TEX-R1] MTL сразу — сбой текстур не теряет привязку
+        const texCache: Record<string, string> = reactive({});
+        mtlData.value = mtlText;
         for (const rawLine of lines) {
           const line = rawLine.trim();
           if (!line || line.startsWith('#')) continue;
           const newMtlMatch = line.match(/^newmtl\s+(.+)/i);
-          if (newMtlMatch) {
-            currentMtl = newMtlMatch[1].trim();
-            continue;
-          }
+          if (newMtlMatch) { currentMtl = newMtlMatch[1].trim(); continue; }
           const mapMatch = line.match(/^map_Kd\s+(.+)/i);
           if (mapMatch && currentMtl) {
-            try { // [TEX-R1]
-            const texName = mapMatch[1].trim();
-            if (!texCache[texName]) {
-              const texPath = objDir + texName;
-              const texBytes = await readFile(texPath);
-              const tb = texBytes as Uint8Array;
-              const mime = (tb.length > 2 && tb[0] === 0xFF && tb[1] === 0xD8) ? 'image/jpeg' : 'image/png'; // FIX40
-              texCache[texName] = 'data:' + mime + ';base64,' + arrayBufferToBase64(texBytes);
-            }
-            textureMap.value[currentMtl] = texCache[texName];
+            try {
+              const texName = mapMatch[1].trim();
+              if (!texCache[texName]) {
+                const texPath = objDir + texName;
+                const texBytes = await readFile(texPath);
+                const tb = texBytes as Uint8Array;
+                const mime = (tb.length > 2 && tb[0] === 0xFF && tb[1] === 0xD8) ? 'image/jpeg' : 'image/png';
+                texCache[texName] = 'data:' + mime + ';base64,' + arrayBufferToBase64(texBytes);
+              }
+              textureMap.value[currentMtl] = texCache[texName];
             } catch (texErr) { console.warn('[TEX-R1] текстура не прочитана: ' + currentMtl + ' — ' + String(texErr)); }
           }
         }
-        // [TEX-R1] mtlData.value выставлен до цикла чтения текстур
-
-      } catch (e) {
-        console.error('Ошибка загрузки MTL/текстур:', e);
-      }
+      } catch (e) { console.error('Ошибка загрузки MTL/текстур:', e); }
     }
     rustResult.value = 'Файл загружен. Длина: ' + text.length + ' символов';
   } catch (e: any) {
-      rustResult.value = 'Ошибка загрузки: ' + e.toString();
+    rustResult.value = 'Ошибка загрузки: ' + e.toString();
+  }
+};
+const handleLoadObj = async () => {
+  try {
+    const filePath = await open({
+      multiple: false,
+      filters: [{ name: '3D Models', extensions: ['obj'] }]
+    });
+    if (filePath) await loadObjFromPath(filePath as string);
+  } catch (e: any) {
+    rustResult.value = 'Ошибка диалога: ' + e.toString();
   }
 };
 
@@ -264,10 +444,11 @@ unfoldData.value = r;
       rustResult.value += '✅ Развёртка выполнена\nДвижок: ' + r.engine_used + '\nДеталей: ' + (r.pieces?.length || 0) + '\nЧасти: ' + (((r.parts || []).map(pp => pp.name + ' [' + pp.face_count + 'гр]').join(', ')) || '—') + '\nВершин 2D: ' + (r.vertices_2d?.length || 0) + '\nГраней: ' + (r.faces?.length || 0);
       vertices2D = r.vertices_2d || [];
         faces2D = r.faces_2d || [];
-        islandIds = r.face_pieces || [];
+        islandIds = r.face_pieces || []; facePieces3D.value = r.face_pieces || []; // [SEAM3D1]
         (r.vertices_2d || []).forEach((v: any) => { v[1] = -v[1]; }); // [TEX-M] ядро отдаёт y вверх (unfold_hinge n2=[-uy,ux]), рендер рисует y вниз — разворачиваем данные один раз при загрузке
         (r.pieces || []).forEach((p: any) => { (p.outline_2d || []).forEach((v: any) => { v[1] = -v[1]; }); (p.cut_lines || []).forEach((s: any) => { s[0][1] = -s[0][1]; s[1][1] = -s[1][1]; }); (p.fold_lines || []).forEach((s: any) => { s[0][1] = -s[0][1]; s[1][1] = -s[1][1]; }); }); // [TEX-M]
         buildTexFaces(unref(currentObjData)); // [TEX-A] UV из OBJ (до раскладки)
+        hoveredFace2D = -1; hoveredFaceSync.value = -1; selectedPieceId2D = null; selectedPieceFaces3D.value = []; // [HOVER-2D1] [SEL-PIECE1] сброс подсветки при новой развёртке
         pieces2D = layoutPieces78(r.pieces || []); // [80-A] раскладка полками
         loadTexImages(); // [TEX-A] картинки + текстурный слой
         lastMetrics = { vertex_count: (r.vertices_2d || []).length, face_count: (r.faces || []).length, islands: new Set(r.face_pieces || []).size, total_area: 0 }; // FIX40
@@ -293,6 +474,29 @@ const islandColors = [
 
 let pieces2D = [];
 let view2D = { scale: 1, offsetX: 0, offsetY: 0, isDragging: false, lastX: 0, lastY: 0 };
+let hoveredFace2D: number = -1; // [HOVER-2D1] индекс грани под курсором на 2D-развёртке
+const hoveredFaceSync = ref<number>(-1);
+const facePieces3D = ref<number[]>([]); // [SEAM3D1] // [HOVER-SYNC1] синхронный индекс грани 2D <-> 3D
+const onHoverFace3D = (fi: number) => { if (hoveredFace2D !== fi) { hoveredFace2D = fi; draw2D(); } }; // [HOVER-SYNC1]
+let selectedPieceId2D: number | null = null; // [SEL-PIECE1] ID выделенной детали на развёртке
+const selectedPieceFaces3D = ref<number[]>([]); // [SEL-PIECE1] список граней выбранной детали для 3D
+let downPos2D = { x: 0, y: 0 }; // [SEL-PIECE1]
+const selectPieceByFace = (fi: number) => {
+  if (fi < 0 || !islandIds || fi >= islandIds.length) {
+    selectedPieceId2D = null; selectedPieceFaces3D.value = []; draw2D(); return;
+  }
+  const pid = islandIds[fi];
+  if (selectedPieceId2D === pid) {
+    selectedPieceId2D = null; selectedPieceFaces3D.value = []; draw2D(); return;
+  }
+  selectedPieceId2D = pid;
+  const list: number[] = [];
+  for (let i = 0; i < islandIds.length; i++) { if (islandIds[i] === pid) list.push(i); }
+  selectedPieceFaces3D.value = list;
+  draw2D();
+};
+const onClickFace3D = (fi: number) => { selectPieceByFace(fi); };
+let xform2D: any = null; // [HOVER-2D1] актуальные параметры перевода экран <-> развёртка
 let is2DInteractive = false;
 
 const handle2DWheel = (e) => {
@@ -750,7 +954,8 @@ const draw2D78 = () => {
   const ctx = canvas.getContext('2d');
   const W = canvas.width, H = canvas.height;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = themeMode.value === 'light' ? '#e5e7eb' : '#18181b';
+  ctx.fillRect(0, 0, W, H);
   const pieces = pieces2D || [];
   if (!pieces.length) return;
 
@@ -779,6 +984,7 @@ const draw2D78 = () => {
   const totalScale = baseScale * (view2D.scale || 1);
   const tx = (x) => (x - minX) * totalScale + (view2D.offsetX || 0) + pad;
   const ty = (y) => (y - minY) * totalScale + (view2D.offsetY || 0) + pad;
+  xform2D = { minX, minY, totalScale, pad, ox: view2D.offsetX || 0, oy: view2D.offsetY || 0 }; // [HOVER-2D1]
 
   // заливка деталей белым (читаемость)
   ctx.fillStyle = 'rgba(255,255,255,0.9)';
@@ -795,6 +1001,54 @@ const draw2D78 = () => {
   // [TEX-A] текстурный слой (под линиями реза/сгибов)
   if (texLayer && texLayer.canvas && texLayer.drawn > 0) {
     ctx.drawImage(texLayer.canvas, tx(texLayer.minX), ty(texLayer.minY), texLayer.w * totalScale, texLayer.h * totalScale);
+  }
+  // [SEL-PIECE1] подсветка всей выбранной детали на 2D-развёртке
+  if (selectedPieceId2D !== null && islandIds && faces2D && vertices2D) {
+    ctx.save();
+    ctx.beginPath();
+    for (let fi = 0; fi < Math.min(islandIds.length, faces2D.length); fi++) {
+      if (islandIds[fi] !== selectedPieceId2D) continue;
+      const f: any = faces2D[fi]; if (!f || f.length < 3) continue;
+      const va: any = vertices2D[f[0]], vb: any = vertices2D[f[1]], vc: any = vertices2D[f[2]];
+      if (!va || !vb || !vc) continue;
+      ctx.moveTo(tx(va[0]), ty(va[1]));
+      ctx.lineTo(tx(vb[0]), ty(vb[1]));
+      ctx.lineTo(tx(vc[0]), ty(vc[1]));
+      ctx.closePath();
+    }
+    ctx.fillStyle = 'rgba(0, 170, 255, 0.28)';
+    ctx.fill();
+    const selPiece = (pieces || []).find((p: any, idx: number) => p.id === selectedPieceId2D || p.part_id === selectedPieceId2D || idx === selectedPieceId2D);
+    const ol = selPiece?.outline_2d || [];
+    if (ol.length >= 3) {
+      ctx.beginPath();
+      ctx.moveTo(tx(ol[0][0]), ty(ol[0][1]));
+      for (let k = 1; k < ol.length; k++) ctx.lineTo(tx(ol[k][0]), ty(ol[k][1]));
+      ctx.closePath();
+      ctx.strokeStyle = '#0088ff';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // [HOVER-2D1] подсветка полигона под курсором (в стиле [HOVER-3D1])
+  if (hoveredFace2D >= 0 && faces2D && faces2D[hoveredFace2D] && vertices2D) {
+    const hf: any = faces2D[hoveredFace2D];
+    const va: any = vertices2D[hf[0]], vb: any = vertices2D[hf[1]], vc: any = vertices2D[hf[2]];
+    if (va && vb && vc) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(tx(va[0]), ty(va[1]));
+      ctx.lineTo(tx(vb[0]), ty(vb[1]));
+      ctx.lineTo(tx(vc[0]), ty(vc[1]));
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(255, 176, 32, 0.55)';
+      ctx.fill();
+      ctx.strokeStyle = '#ff8c00';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.restore();
+    }
   }
   // [PAG-2] рамки страниц A4 + номера страниц (постраничный вид)
   { const wasMs55: any = (window as any).__unfoldMs55; if ((window as any).__unfoldT055 > 0 && !wasMs55) { (window as any).__unfoldMs55 = Math.round(performance.now() - (window as any).__unfoldT055); console.log("[SPD-2] развёртка: " + ((window as any).__unfoldMs55 / 1000).toFixed(1) + " с"); } } // [SPD-1]+[FIX72]
@@ -813,11 +1067,25 @@ const draw2D78 = () => {
         ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
         ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
       });
-      ctx.fillStyle = "#909090";
-      pf55.list.forEach((pg: any) => {
-        const x0: any = tx(pg.x), y0: any = ty(pg.y);
-        ctx.fillText("\u0441\u0442\u0440. " + pg.no + " / " + pf55.count, x0 + 4, y0 + 14);
-      });
+              pageZoomBtns = [];
+        pf55.list.forEach((pg: any) => {
+          const x0: any = tx(pg.x), y0: any = ty(pg.y), x1: any = tx(pg.x + pf55.w);
+          ctx.fillStyle = themeMode.value === 'light' ? '#52525b' : '#a1a1aa';
+          ctx.fillText("стр. " + pg.no + " / " + pf55.count, x0 + 6, y0 + 15);
+          const bw = 22, bh = 20, bx = x1 - bw - 4, by = y0 + 4;
+          if (x1 - x0 > 46) {
+            pageZoomBtns.push({ no: pg.no, x: bx, y: by, w: bw, h: bh, pg, pw: pf55.w, ph: pf55.h });
+            const isHov = hoveredPageBtn === pg.no || zoomedPageNo === pg.no;
+            ctx.save(); ctx.setLineDash([]);
+            ctx.fillStyle = isHov ? '#0e639c' : (themeMode.value === 'light' ? 'rgba(255,255,255,0.92)' : 'rgba(39,39,42,0.9)');
+            ctx.strokeStyle = isHov ? '#38bdf8' : '#71717a'; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 4); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = isHov ? '#ffffff' : (themeMode.value === 'light' ? '#18181b' : '#e4e4e7');
+            ctx.font = 'bold 12px sans-serif';
+            ctx.fillText(zoomedPageNo === pg.no ? '⊟' : '⛶', bx + 5, by + 14);
+            ctx.restore();
+          }
+        });
       ctx.restore();
     }
   }
@@ -1118,6 +1386,85 @@ const handleExport = async () => {
 //
 // === PATCH: интерактивность 2D canvas, добавлено PowerShell ===
 onMounted(() => {
+  // [DND-WHEEL2] Нативный Tauri + HTML5 drag&drop .obj файлов
+  if (!(window as any).__pepaDndInit) {
+    (window as any).__pepaDndInit = true;
+    const handleDroppedPaths = async (paths: string[]) => {
+      if (!paths || !paths.length) return;
+      const objFile = paths.find((p: string) => p.toLowerCase().endsWith('.obj')) || paths[0];
+      if (viewMode.value === '2d') await setViewMode('split');
+      await loadObjFromPath(objFile);
+    };
+    // [DND-DIAG5] Нативный drag&drop Tauri с диагностикой в нижнюю панель
+    let lastDropKey = '';
+    const onNativeDnd = async (event: any) => {
+      const t = event?.payload?.type;
+      if (t === 'enter' || t === 'over') { isDraggingObj3D.value = true; }
+      else if (t === 'leave') { isDraggingObj3D.value = false; }
+      else if (t === 'drop') {
+        isDraggingObj3D.value = false;
+        bottomOpen.value = true;
+        const paths: string[] = event?.payload?.paths || [];
+        rustResult.value = '[DND] drop paths: ' + JSON.stringify(paths);
+        const key = paths.join('|');
+        if (!key || key === lastDropKey) return;
+        lastDropKey = key;
+        setTimeout(() => { lastDropKey = ''; }, 500);
+        await handleDroppedPaths(paths);
+      }
+    };
+    getCurrentWebview().onDragDropEvent(onNativeDnd).catch((e) => { bottomOpen.value = true; rustResult.value = 'DND webview err: ' + String(e); });
+    getCurrentWindow().onDragDropEvent(onNativeDnd).catch((e) => { bottomOpen.value = true; rustResult.value = 'DND window err: ' + String(e); });
+    window.addEventListener('dragover', (e: DragEvent) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      isDraggingObj3D.value = true;
+    }, true);
+    window.addEventListener('dragleave', (e: DragEvent) => {
+      if (!e.relatedTarget) isDraggingObj3D.value = false;
+    }, true);
+    // [DND-FIX3] HTML5 drop: поддержка .obj + сопутствующих .mtl и текстур
+    window.addEventListener('drop', async (e: DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      isDraggingObj3D.value = false;
+      const files = Array.from(e.dataTransfer?.files || []);
+      if (!files.length) return;
+      const objF = files.find(f => f.name.toLowerCase().endsWith('.obj'));
+      if (!objF) { rustResult.value = 'Перетащите файл .obj (получено: ' + files.map(f => f.name).join(', ') + ')'; return; }
+      const anyPath = (objF as any).path;
+      if (anyPath) { await handleDroppedPaths([anyPath]); return; }
+      if (viewMode.value === '2d') await setViewMode('split');
+      objData.value = ''; mtlData.value = null; textureMap.value = {};
+      const text = await objF.text();
+      objData.value = text;
+      const mtlF = files.find(f => f.name.toLowerCase().endsWith('.mtl'));
+      if (mtlF) {
+        const mtlText = await mtlF.text();
+        mtlData.value = mtlText;
+        const imgFiles = files.filter(f => /\.(png|jpe?g|webp|bmp)$/i.test(f.name));
+        const byName: Record<string, File> = {};
+        for (const im of imgFiles) byName[im.name.toLowerCase()] = im;
+        let curMtl: string | null = null;
+        for (const raw of mtlText.split(/\r?\n/)) {
+          const ln = raw.trim();
+          const mNew = ln.match(/^newmtl\s+(.+)/i);
+          if (mNew) { curMtl = mNew[1].trim(); continue; }
+          const mMap = ln.match(/^map_Kd\s+(.+)/i);
+          if (mMap && curMtl) {
+            const base = mMap[1].trim().split(/[\\/]/).pop()?.toLowerCase() || '';
+            const fImg = byName[base];
+            if (fImg) {
+              const buf = await fImg.arrayBuffer();
+              const mime = fImg.type || (base.endsWith('.jpg') || base.endsWith('.jpeg') ? 'image/jpeg' : 'image/png');
+              textureMap.value[curMtl] = 'data:' + mime + ';base64,' + arrayBufferToBase64(buf);
+            }
+          }
+        }
+      }
+      rustResult.value = 'Загружен (D&D): ' + objF.name + ' (' + text.length + ' симв.)';
+    }, true);
+  }
   const canvas = canvas2D?.value;
   if (!canvas) return;
   // FIX40: размер битмапа = размеру элемента (иначе рисуем в 300x150 и растягиваем)
@@ -1131,10 +1478,22 @@ onMounted(() => {
   if (!(canvas as any).__fix40r) { (canvas as any).__fix40r = true; window.addEventListener('resize', resize2D); } // FIX41
 
   canvas.addEventListener('mousedown', (e) => {
+    if (e.button === 0) downPos2D = { x: e.clientX, y: e.clientY };
     view2D.isDragging = true;
     view2D.lastX = e.clientX;
     view2D.lastY = e.clientY;
     canvas.style.cursor = 'grabbing';
+  });
+    const hitPageBtn = (mx: number, my: number) => pageZoomBtns.find(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
+  canvas.addEventListener('mouseup', (e) => {
+    if (e.button === 0 && Math.hypot(e.clientX - downPos2D.x, e.clientY - downPos2D.y) <= 4) {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+      const pb = hitPageBtn(mx, my);
+      if (pb) { zoomToPageA4(pb.pg, pb.pw, pb.ph); return; }
+      const hit = pickFace2D(mx, my);
+      selectPieceByFace(hit);
+    }
   });
 
   window.addEventListener('mousemove', (e) => {
@@ -1151,32 +1510,34 @@ onMounted(() => {
     canvas.style.cursor = 'grab';
   });
 
-  canvas.addEventListener('mouseleave', () => {
-    view2D.isDragging = false;
-    canvas.style.cursor = 'grab';
-  });
-
-  canvas.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    const zoomFactor = 1.1;
-    const delta = e.deltaY < 0 ? zoomFactor : 1 / zoomFactor;
-
+  // [HOVER-2D1] поиск треугольника faces2D под курсором мыши
+  const pickFace2D = (mx: number, my: number): number => {
+    if (!xform2D || !faces2D || !faces2D.length || !vertices2D || !vertices2D.length) return -1;
+    const wx = (mx - xform2D.ox - xform2D.pad) / xform2D.totalScale + xform2D.minX;
+    const wy = (my - xform2D.oy - xform2D.pad) / xform2D.totalScale + xform2D.minY;
+    for (let fi = faces2D.length - 1; fi >= 0; fi--) {
+      const f: any = faces2D[fi]; if (!f || f.length < 3) continue;
+      const a: any = vertices2D[f[0]], b: any = vertices2D[f[1]], c: any = vertices2D[f[2]];
+      if (!a || !b || !c) continue;
+      const d1 = (wx - b[0]) * (a[1] - b[1]) - (a[0] - b[0]) * (wy - b[1]);
+      const d2 = (wx - c[0]) * (b[1] - c[1]) - (b[0] - c[0]) * (wy - c[1]);
+      const d3 = (wx - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (wy - a[1]);
+      if (!((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0))) return fi;
+    }
+    return -1;
+  };
+    canvas.addEventListener('mousemove', (e) => {
+    if (view2D.isDragging) return;
     const rect = canvas.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
-
-    const newScale = view2D.scale * delta;
-    const minScale = 0.1;
-    const maxScale = 20.0;
-
-    if (newScale < minScale || newScale > maxScale) return;
-
-    view2D.offsetX = mx - (mx - view2D.offsetX) * (newScale / view2D.scale);
-    view2D.offsetY = my - (my - view2D.offsetY) * (newScale / view2D.scale);
-    view2D.scale = newScale;
-    view2D.autoFitDone = true;
-    draw2D();
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const pb = hitPageBtn(mx, my);
+    const pNo = pb ? pb.no : -1;
+    if (pNo !== hoveredPageBtn) { hoveredPageBtn = pNo; canvas.style.cursor = pNo >= 0 ? 'pointer' : 'grab'; draw2D(); }
+    if (pNo >= 0) return;
+    const hit = pickFace2D(mx, my);
+    if (hit !== hoveredFace2D) { hoveredFace2D = hit; hoveredFaceSync.value = hit; canvas.style.cursor = hit >= 0 ? 'pointer' : 'grab'; draw2D(); }
   });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Tab' && document.activeElement?.tagName !== 'INPUT') { e.preventDefault(); drawerOpen.value = !drawerOpen.value; } });
 
   draw2D();
 });
@@ -1649,3 +2010,48 @@ onMounted(() => {
 
 
 
+
+<style scoped>
+.pepa-shell { position: relative; width: 100vw; height: 100vh; overflow: hidden; font-family: 'Segoe UI', system-ui, sans-serif; }
+.theme-dark { --bg-hud: rgba(30, 30, 34, 0.88); --bd-hud: rgba(255, 255, 255, 0.14); --fg-hud: #f4f4f5; --bg-drawer: rgba(28, 28, 32, 0.96); --bg-card: #27272a; --bd-card: #3f3f46; --fg-muted: #a1a1aa; --bg-input: #18181b; }
+.theme-light { --bg-hud: rgba(255, 255, 255, 0.92); --bd-hud: rgba(0, 0, 0, 0.15); --fg-hud: #18181b; --bg-drawer: rgba(250, 250, 252, 0.97); --bg-card: #ffffff; --bd-card: #d4d4d8; --fg-muted: #52525b; --bg-input: #f4f4f5; }
+.pepa-hud { position: fixed; top: 12px; left: 12px; z-index: 40; display: flex; align-items: center; gap: 6px; padding: 5px; border-radius: 10px; background: var(--bg-hud); border: 1px solid var(--bd-hud); backdrop-filter: blur(10px); box-shadow: 0 8px 24px rgba(0,0,0,0.22); }
+.pepa-hud-group { display: flex; gap: 2px; background: rgba(128,128,128,0.14); padding: 2px; border-radius: 7px; }
+.pepa-hud-btn { border: none; background: transparent; color: var(--fg-hud); font-size: 12px; font-weight: 600; padding: 6px 10px; border-radius: 6px; cursor: pointer; transition: background 0.15s; white-space: nowrap; }
+.pepa-hud-btn:hover { background: rgba(128,128,128,0.22); }
+.pepa-hud-btn.active { background: #0e639c; color: #ffffff; }
+.pepa-hud-menu { background: #0e639c; color: #ffffff; }
+.pepa-hud-menu:hover { background: #1177bb; }
+.pepa-stage { display: flex; width: 100%; height: 100%; }
+.pepa-view { flex: 1; height: 100%; min-width: 0; position: relative; }
+.pepa-view-3d { border-right: 1px solid var(--bd-hud); }
+.pepa-canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+.pepa-drawer { position: fixed; top: 58px; left: 12px; bottom: 12px; width: 296px; z-index: 50; background: var(--bg-drawer); color: var(--fg-hud); border: 1px solid var(--bd-hud); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; backdrop-filter: blur(12px); box-shadow: 0 16px 40px rgba(0,0,0,0.35); }
+.pepa-drawer-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 700; padding-bottom: 4px; border-bottom: 1px solid var(--bd-card); }
+.pepa-close-x { border: none; background: transparent; color: var(--fg-muted); font-size: 14px; cursor: pointer; padding: 2px 6px; border-radius: 4px; }
+.pepa-close-x:hover { background: rgba(128,128,128,0.2); color: var(--fg-hud); }
+.pepa-card { background: var(--bg-card); border: 1px solid var(--bd-card); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.pepa-card-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--fg-muted); }
+.pepa-checks { display: flex; flex-wrap: wrap; gap: 10px; }
+.pepa-check { font-size: 12px; display: flex; align-items: center; gap: 5px; cursor: pointer; }
+.pepa-row-label { display: flex; align-items: center; justify-content: space-between; font-size: 12px; gap: 8px; }
+.pepa-select, .pepa-input { padding: 6px 8px; background: var(--bg-input); color: var(--fg-hud); border: 1px solid var(--bd-card); border-radius: 5px; font-size: 12px; outline: none; }
+.pepa-input { width: 100%; box-sizing: border-box; }
+.pepa-label { font-size: 12px; color: var(--fg-muted); }
+.pepa-btn-row { display: flex; gap: 6px; }
+.pepa-btn { flex: 1; padding: 8px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; border: none; color: #ffffff; text-align: center; }
+.pepa-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.pepa-btn-primary { background: #0e639c; }
+.pepa-btn-accent { background: #2563eb; }
+.pepa-btn-secondary { background: #4b5563; }
+.pepa-btn-green { background: #15803d; }
+.pepa-btn-amber { background: #b45309; }
+.pepa-btn-ai { background: #7e22ce; }
+.pepa-info-badge { font-size: 11px; color: #38bdf8; background: rgba(14,165,233,0.12); border: 1px solid rgba(56,189,248,0.3); border-radius: 5px; padding: 6px 8px; font-family: Consolas, monospace; word-break: break-word; }
+.pepa-log-card { flex: 1; min-height: 120px; background: var(--bg-card); border: 1px solid var(--bd-card); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.pepa-log-box { flex: 1; overflow-y: auto; background: var(--bg-input); border: 1px solid var(--bd-card); border-radius: 5px; padding: 8px; font-family: Consolas, monospace; font-size: 11px; line-height: 1.4; }
+.pepa-log-ok { color: #0284c7; white-space: pre-wrap; margin-bottom: 6px; }
+.pepa-log-err { color: #dc2626; white-space: pre-wrap; margin-bottom: 6px; }
+.pepa-log-ai { color: #16a34a; white-space: pre-wrap; margin-bottom: 6px; }
+.pepa-log-empty { color: var(--fg-muted); font-style: italic; }
+</style>

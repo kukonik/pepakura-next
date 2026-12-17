@@ -8,6 +8,9 @@ import * as THREE from 'three';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'; // [SEAM3D2]
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'; // [SEAM3D2]
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'; // [SEAM3D2]
 
 interface Props {
   meshData: string | null;
@@ -15,6 +18,10 @@ interface Props {
   textureMap: Record<string, string> | null;
   textureMappingMode?: 'strict' | 'heuristic';
   showWireframe?: boolean; // [WIRE-TOGGLE1]
+  hoveredFace?: number; // [HOVER-SYNC1]
+  bgColor?: string; // [THEME-3D1]
+  selectedFaces?: number[]; // [SEL-PIECE1]
+  facePieces?: number[]; // [SEAM3D1]
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -22,8 +29,13 @@ const props = withDefaults(defineProps<Props>(), {
   mtlData: null,
   textureMap: () => null,
   textureMappingMode: 'heuristic',
-  showWireframe: false
+  showWireframe: false,
+  hoveredFace: -1,
+  bgColor: '#1e1e1e',
+  selectedFaces: () => [],
+  facePieces: () => []
 });
+const emit = defineEmits<{ (e: 'hover-face', fi: number): void; (e: 'click-face', fi: number): void }>(); // [HOVER-SYNC1] [SEL-PIECE1]
 
 const containerRef = ref<HTMLDivElement | null>(null);
 
@@ -36,12 +48,29 @@ let currentModel: THREE.Group | null = null;
 
 // [HOVER-3D1]
 let hoverMesh: THREE.Mesh | null = null;
+let selPieceMesh3D: THREE.Mesh | null = null; // [SEL-PIECE1]
+let downPos3D = { x: 0, y: 0 }; // [SEL-PIECE1]
 let pickMeshes: THREE.Mesh[] = [];
+let faceMap3D: Array<{ mesh: THREE.Mesh; a: number; b: number; c: number } | null> = []; // [HOVER-SYNC1]
 const hoverRay = new THREE.Raycaster();
 const hoverPointer = new THREE.Vector2();
 
-function clearHover3D() {
+function showHoverTri3D(mesh: THREE.Mesh, a: number, b: number, c: number) {
+  if (!hoverMesh) return;
+  const position = mesh.geometry.getAttribute('position');
+  if (!position) return;
+  const points = new Float32Array(9);
+  [a, b, c].forEach((index, i) => {
+    const v = new THREE.Vector3().fromBufferAttribute(position, index).applyMatrix4(mesh.matrixWorld);
+    points.set([v.x, v.y, v.z], i * 3);
+  });
+  hoverMesh.geometry.setAttribute('position', new THREE.BufferAttribute(points, 3));
+  hoverMesh.geometry.computeBoundingSphere();
+  hoverMesh.visible = true;
+}
+function clearHover3D(silent = false) {
   if (hoverMesh) hoverMesh.visible = false;
+  if (!silent) emit('hover-face', -1);
 }
 
 function moveHover3D(event: PointerEvent) {
@@ -69,21 +98,10 @@ function moveHover3D(event: PointerEvent) {
   }
 
   const mesh = hit.object as THREE.Mesh;
-  const position = mesh.geometry.getAttribute('position');
-  const points = new Float32Array(9);
-
-  [hit.face.a, hit.face.b, hit.face.c].forEach((index, i) => {
-    const v = new THREE.Vector3()
-      .fromBufferAttribute(position, index)
-      .applyMatrix4(mesh.matrixWorld);
-    points.set([v.x, v.y, v.z], i * 3);
-  });
-
-  hoverMesh.geometry.setAttribute(
-    'position', new THREE.BufferAttribute(points, 3)
-  );
-  hoverMesh.geometry.computeBoundingSphere();
-  hoverMesh.visible = true;
+  showHoverTri3D(mesh, hit.face.a, hit.face.b, hit.face.c);
+  const lut = (mesh.userData as any).triToFi as number[] | undefined;
+  const fi = (lut && hit.faceIndex !== undefined && hit.faceIndex >= 0) ? (lut[hit.faceIndex] ?? -1) : -1;
+  emit('hover-face', fi);
 }
 
 function addWire3D(model: THREE.Group) {
@@ -146,10 +164,43 @@ const init = () => {
   hoverMesh.visible = false;
   hoverMesh.renderOrder = 10;
   scene.add(hoverMesh);
+  selPieceMesh3D = new THREE.Mesh(
+    new THREE.BufferGeometry(),
+    new THREE.MeshBasicMaterial({
+      color: 0x40c0e0,
+      transparent: true,
+      opacity: 0.75,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1
+    })
+  );
+  selPieceMesh3D.visible = false;
+  selPieceMesh3D.renderOrder = 9;
+  scene.add(selPieceMesh3D);
 
   renderer.domElement.addEventListener('pointermove', moveHover3D);
   renderer.domElement.addEventListener('pointerleave', clearHover3D);
-  renderer.domElement.addEventListener('pointerdown', clearHover3D);
+  const onPointerDown3D = (e: PointerEvent) => { if (e.button === 0) downPos3D = { x: e.clientX, y: e.clientY }; clearHover3D(); };
+  const onPointerUp3D = (e: PointerEvent) => {
+    if (e.button !== 0 || !currentModel) return;
+    if (Math.hypot(e.clientX - downPos3D.x, e.clientY - downPos3D.y) > 4) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    hoverPointer.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    scene.updateMatrixWorld(true); camera.updateMatrixWorld(true);
+    hoverRay.setFromCamera(hoverPointer, camera);
+    const hit = hoverRay.intersectObjects(pickMeshes, false)[0];
+    if (!hit || !hit.face) { emit('click-face', -1); return; }
+    const mesh = hit.object as THREE.Mesh;
+    const lut = (mesh.userData as any).triToFi as number[] | undefined;
+    const fi = (lut && hit.faceIndex !== undefined && hit.faceIndex >= 0) ? (lut[hit.faceIndex] ?? -1) : -1;
+    emit('click-face', fi);
+  };
+  renderer.domElement.addEventListener('pointerdown', onPointerDown3D);
+  renderer.domElement.addEventListener('pointerup', onPointerUp3D);
 
   controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
@@ -225,6 +276,20 @@ const loadModel = async (objText: string, mtlText: string | null, texMap: Record
 
   // Collect all texture loading promises
   const texturePromises: Promise<void>[] = [];
+  const mtlTexByMat: Record<string, string> = {}; // [TEX-MTL1] newmtl -> имя файла map_Kd
+  if (mtlText) {
+    let curMtl = '';
+    for (const ln of mtlText.split(/\r?\n/)) {
+      const s = ln.trim();
+      const m1 = /^newmtl\s+(.+)$/i.exec(s);
+      if (m1) { curMtl = m1[1].trim(); continue; }
+      const m2 = /^map_Kd\s+(.+)$/i.exec(s);
+      if (m2 && curMtl) {
+        const parts = m2[1].trim().split(/\s+/);
+        mtlTexByMat[curMtl] = (parts[parts.length - 1].split(/[\\/]/).pop() || '').toLowerCase();
+      }
+    }
+  }
 
   if (texMap && Object.keys(texMap).length > 0) {
     const texKeys = Object.keys(texMap);
@@ -257,6 +322,12 @@ const loadModel = async (objText: string, mtlText: string | null, texMap: Record
               if (targetUrl) break;
             }
           }
+        }
+
+        if (!targetUrl && mat.name && mtlTexByMat[mat.name]) { // [TEX-MTL1]
+          const want = mtlTexByMat[mat.name];
+          const k = texKeys.find((x) => (x.split(/[\\/]/).pop() || '').toLowerCase() === want);
+          if (k) targetUrl = texMap[k];
         }
 
         if (!targetUrl && isHeuristic && texKeys.length === 1 && !mat.map) {
@@ -349,6 +420,73 @@ const loadModel = async (objText: string, mtlText: string | null, texMap: Record
   parsedObj.position.y -= box.min.y * scale;
 
   addWire3D(parsedObj);
+  // [HOVER-SYNC1] точное сопоставление треугольников OBJ <-> Three.js (поиск по соседним ячейкам + d2)
+  faceMap3D = [];
+  if (objText) {
+    const vs: number[][] = [];
+    const objTris: Array<{ cx: number; cy: number; cz: number; used: boolean }> = [];
+    const grid = new Map<string, number[]>();
+    const cell = 0.005;
+    for (const raw of objText.split(/\r?\n/)) {
+      const ln = raw.trim();
+      if (ln.startsWith('v ')) {
+        const p = ln.slice(2).trim().split(/\s+/);
+        vs.push([parseFloat(p[0]) || 0, parseFloat(p[1]) || 0, parseFloat(p[2]) || 0]);
+      } else if (ln.startsWith('f ')) {
+        const idx = ln.slice(2).trim().split(/\s+/).map(t => { let k = parseInt(t.split('/')[0], 10); return k < 0 ? vs.length + k : k - 1; });
+        for (let k = 1; k + 1 < idx.length; k++) {
+          const a = vs[idx[0]], b = vs[idx[k]], c = vs[idx[k + 1]];
+          const fi = objTris.length;
+          if (a && b && c) {
+            const cx = (a[0] + b[0] + c[0]) / 3, cy = (a[1] + b[1] + c[1]) / 3, cz = (a[2] + b[2] + c[2]) / 3;
+            objTris.push({ cx, cy, cz, used: false });
+            const gk = Math.floor(cx / cell) + '_' + Math.floor(cy / cell) + '_' + Math.floor(cz / cell);
+            let arr = grid.get(gk); if (!arr) { arr = []; grid.set(gk, arr); }
+            arr.push(fi);
+          } else {
+            objTris.push({ cx: 1e9, cy: 1e9, cz: 1e9, used: true });
+          }
+          faceMap3D.push(null);
+        }
+      }
+    }
+    let matched = 0;
+    for (const pm of pickMeshes) {
+      const pos = pm.geometry.getAttribute('position');
+      if (!pos) continue;
+      const idxAttr = pm.geometry.index;
+      const triCnt = idxAttr ? Math.floor(idxAttr.count / 3) : Math.floor(pos.count / 3);
+      const lut = new Array<number>(triCnt).fill(-1);
+      for (let ti = 0; ti < triCnt; ti++) {
+        const i0 = idxAttr ? idxAttr.getX(ti * 3) : ti * 3;
+        const i1 = idxAttr ? idxAttr.getX(ti * 3 + 1) : ti * 3 + 1;
+        const i2 = idxAttr ? idxAttr.getX(ti * 3 + 2) : ti * 3 + 2;
+        const cx = (pos.getX(i0) + pos.getX(i1) + pos.getX(i2)) / 3;
+        const cy = (pos.getY(i0) + pos.getY(i1) + pos.getY(i2)) / 3;
+        const cz = (pos.getZ(i0) + pos.getZ(i1) + pos.getZ(i2)) / 3;
+        const gx = Math.floor(cx / cell), gy = Math.floor(cy / cell), gz = Math.floor(cz / cell);
+        let bestFi = -1, bestD2 = 1e-6;
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+          const arr = grid.get((gx + dx) + '_' + (gy + dy) + '_' + (gz + dz));
+          if (!arr) continue;
+          for (const fi of arr) {
+            const ot = objTris[fi];
+            if (ot.used) continue;
+            const d2 = (ot.cx - cx) * (ot.cx - cx) + (ot.cy - cy) * (ot.cy - cy) + (ot.cz - cz) * (ot.cz - cz);
+            if (d2 < bestD2) { bestD2 = d2; bestFi = fi; }
+          }
+        }
+        if (bestFi >= 0) {
+          objTris[bestFi].used = true;
+          lut[ti] = bestFi;
+          faceMap3D[bestFi] = { mesh: pm, a: i0, b: i1, c: i2 };
+          matched++;
+        }
+      }
+      (pm.userData as any).triToFi = lut;
+    }
+    console.log('[HOVER-SYNC1] сматчено граней 3D <-> 2D: ' + matched + '/' + objTris.length);
+  }
   scene.add(parsedObj);
   currentModel = parsedObj;
 
@@ -357,6 +495,94 @@ const loadModel = async (objText: string, mtlText: string | null, texMap: Record
   controls.update();
 };;
 
+watch(() => props.selectedFaces, (fis) => {
+  if (!selPieceMesh3D) return;
+  const hasSel = fis && fis.length > 0; if (currentModel) { currentModel.traverse((ch: any) => { if (ch.isMesh) { const ms = Array.isArray(ch.material) ? ch.material : [ch.material]; ms.forEach((m: any) => { if (m) { m.transparent = hasSel; m.opacity = hasSel ? 0.35 : 1.0; m.needsUpdate = true; } }); } }); }
+  if (!fis || !fis.length) { selPieceMesh3D.visible = false; return; }
+  scene.updateMatrixWorld(true);
+  const pts = new Float32Array(fis.length * 9);
+  let w = 0;
+  const v = new THREE.Vector3();
+  for (const fi of fis) {
+    const rec = faceMap3D[fi]; if (!rec) continue;
+    const pos = rec.mesh.geometry.getAttribute('position'); if (!pos) continue;
+    for (const idx of [rec.a, rec.b, rec.c]) {
+      v.fromBufferAttribute(pos, idx).applyMatrix4(rec.mesh.matrixWorld);
+      pts[w++] = v.x; pts[w++] = v.y; pts[w++] = v.z;
+    }
+  }
+  if (!w) { selPieceMesh3D.visible = false; return; }
+  selPieceMesh3D.geometry.setAttribute('position', new THREE.BufferAttribute(pts.subarray(0, w), 3));
+  selPieceMesh3D.geometry.computeBoundingSphere();
+  selPieceMesh3D.visible = true;
+}, { deep: true });
+// [SEAM3D1] красные швы на 3D: рёбра между гранями разных деталей развёртки
+let seamLines3D: any = null; let foldLines3D: any = null; const SEAM_W3D = 4.0; // [SEAM3D2] [SEAM3D3] толщина шва в пикселях
+let seamTries3D = 0;
+const rebuildSeams3D = () => {
+  if (foldLines3D) { scene.remove(foldLines3D); foldLines3D.geometry.dispose(); foldLines3D.material.dispose(); foldLines3D = null; } // [SEAM3D3]
+  if (seamLines3D) { scene.remove(seamLines3D); seamLines3D.geometry.dispose(); (seamLines3D.material as THREE.Material).dispose(); seamLines3D = null; }
+  const fp = props.facePieces || [];
+  if (!fp.length || !currentModel) return;
+  const fmCount = Array.isArray(faceMap3D) ? faceMap3D.length : Object.keys(faceMap3D || {}).length;
+  if (!fmCount) { if (seamTries3D++ < 12) setTimeout(rebuildSeams3D, 300); return; }
+  if (fmCount !== fp.length) { console.log('[SEAM3D1] размеры не совпали: граней 3D ' + fmCount + ', face_pieces ' + fp.length); return; }
+  seamTries3D = 0;
+  scene.updateMatrixWorld(true);
+  currentModel.traverse((ch: any) => {
+    if (!ch.isMesh) return;
+    const ms = Array.isArray(ch.material) ? ch.material : [ch.material];
+    ms.forEach((m: any) => { if (m) { m.polygonOffset = true; m.polygonOffsetFactor = 1; m.polygonOffsetUnits = 1; m.needsUpdate = true; } });
+  });
+  const keyOf = (p: THREE.Vector3) => Math.round(p.x * 1e4) + ',' + Math.round(p.y * 1e4) + ',' + Math.round(p.z * 1e4);
+  const edges = new Map<string, { fi: number; a: THREE.Vector3; b: THREE.Vector3; n: THREE.Vector3 }[]>();
+  for (let fi = 0; fi < fp.length; fi++) {
+    const rec = faceMap3D[fi]; if (!rec) continue;
+    const pos = rec.mesh.geometry.getAttribute('position'); if (!pos) continue;
+    const pts = [rec.a, rec.b, rec.c].map((idx: number) => new THREE.Vector3().fromBufferAttribute(pos, idx).applyMatrix4(rec.mesh.matrixWorld));
+    const nrm = new THREE.Vector3().subVectors(pts[1], pts[0]).cross(new THREE.Vector3().subVectors(pts[2], pts[0])).normalize(); // [SEAM3D3]
+    for (let i = 0; i < 3; i++) {
+      const a = pts[i], b = pts[(i + 1) % 3];
+      const ka = keyOf(a), kb = keyOf(b);
+      const ek = ka < kb ? ka + '|' + kb : kb + '|' + ka;
+      const lst = edges.get(ek);
+      if (lst) lst.push({ fi, a, b, n: nrm }); else edges.set(ek, [{ fi, a, b, n: nrm }]);
+    }
+  }
+  const out: number[] = []; const foldOut: number[] = []; // [SEAM3D3]
+  edges.forEach((lst) => {
+    if (lst.length < 2) return;
+    const first = lst[0];
+    for (let k = 1; k < lst.length; k++) {
+      if (fp[first.fi] !== fp[lst[k].fi]) { out.push(first.a.x, first.a.y, first.a.z, first.b.x, first.b.y, first.b.z); break; } else if (k === 1 && first.n.dot(lst[k].n) < 0.9995) { foldOut.push(first.a.x, first.a.y, first.a.z, first.b.x, first.b.y, first.b.z); }
+    }
+  });
+  if (!out.length) { console.log('[SEAM3D1] швов не найдено'); return; }
+  const g = new LineSegmentsGeometry();
+  g.setPositions(out);
+  const lm = new LineMaterial({ color: 0xcc0000, linewidth: SEAM_W3D }); const sz = renderer.getSize(new THREE.Vector2()); lm.resolution.set(sz.x, sz.y); seamLines3D = new LineSegments2(g, lm);
+  seamLines3D.renderOrder = 8;
+  scene.add(seamLines3D);
+  if (foldOut.length) { // [SEAM3D3] синие линии сгиба внутри деталей
+    const fg = new LineSegmentsGeometry(); fg.setPositions(foldOut);
+    const fm = new LineMaterial({ color: 0x2060e0, linewidth: 1.0 }); fm.resolution.set(sz.x, sz.y);
+    foldLines3D = new LineSegments2(fg, fm); foldLines3D.renderOrder = 7; scene.add(foldLines3D);
+  }
+  console.log('[SEAM3D1] швов в 3D (рёбер): ' + (out.length / 6));
+};
+watch(() => props.facePieces, () => { seamTries3D = 0; rebuildSeams3D(); });
+window.addEventListener('resize', () => { setTimeout(() => { if (seamLines3D && renderer) { const z = renderer.getSize(new THREE.Vector2()); seamLines3D.material.resolution.set(z.x, z.y); if (foldLines3D) foldLines3D.material.resolution.set(z.x, z.y); } }, 150); }); // [SEAM3D2]
+watch([() => props.meshData, () => props.mtlData, () => Object.keys(props.textureMap || {}).length], () => { seamTries3D = 0; setTimeout(rebuildSeams3D, 1200); });
+watch(() => props.hoveredFace, (fi) => {
+  if (fi === undefined || fi === null || fi < 0) { clearHover3D(true); return; }
+  const rec = faceMap3D[fi];
+  if (!rec) { clearHover3D(true); return; }
+  scene.updateMatrixWorld(true);
+  showHoverTri3D(rec.mesh, rec.a, rec.b, rec.c);
+});
+watch(() => props.bgColor, (col) => {
+  if (scene && col) scene.background = new THREE.Color(col);
+});
 watch(() => props.showWireframe, visible => {
   currentModel?.traverse(child => {
     if (child.userData.pepaWire) child.visible = visible;
@@ -389,6 +615,10 @@ onUnmounted(() => {
   if (currentModel) disposeModel(currentModel);
   controls?.dispose();
 
+  if (selPieceMesh3D) {
+    selPieceMesh3D.geometry.dispose();
+    (selPieceMesh3D.material as THREE.Material).dispose();
+  }
   if (hoverMesh) {
     hoverMesh.geometry.dispose();
     (hoverMesh.material as THREE.Material).dispose();

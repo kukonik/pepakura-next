@@ -1,24 +1,38 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window",
-  "windows": ["main"],
+  "description": "Pepakura Next full drag-drop and fs read permissions",
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
-    "dialog:allow-message",
-    "dialog:allow-open",
-    "dialog:allow-save",
-    {
-      "identifier": "fs:default",
-      "allow": [{ "path": "**/*" }]
-    },
+    "core:window:default",
+    "core:webview:default",
+    "core:event:default",
+    "dialog:default",
+    "fs:default",
     {
       "identifier": "fs:allow-read-text-file",
-      "allow": [{ "path": "**/*" }]
+      "allow": [
+        {
+          "path": "**"
+        },
+        {
+          "path": "**/*"
+        }
+      ]
     },
     {
-      "identifier": "fs:read-all",
-      "allow": [{ "path": "**/*" }]
+      "identifier": "fs:allow-read-file",
+      "allow": [
+        {
+          "path": "**"
+        },
+        {
+          "path": "**/*"
+        }
+      ]
     }
   ]
 }
