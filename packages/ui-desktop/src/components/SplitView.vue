@@ -49,8 +49,8 @@
       <div :style="{ transform: rightOpen ? 'translateX(0)' : 'translateX(105%)' }" style="position: fixed; top: 0px; bottom: 0px; right: 0px; width: 205px; z-index: 60; overflow-y: auto; background: #252526; border-left: 1px solid #333; padding-right: 18px; transition: transform 0.2s ease;">
         <div style="width: 190px; height: 100%; padding: 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px;">
           <span style="font-size: 12px; font-weight: bold;">2D Развёртка</span>
-          <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;"><input type="checkbox" v-model="showWireframe2D" @change="draw2D"> Сетка</label>
-          <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;"><input type="checkbox" v-model="showIslands2D" @change="draw2D"> Острова</label>
+          <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;"><input type="checkbox" v-model="showWireframe2D" @change="redraw2D"> Сетка</label>
+          <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;"><input type="checkbox" v-model="showIslands2D" @change="redraw2D"> Острова</label>
           <label style="font-size: 12px; display: flex; flex-direction: column; gap: 4px;">Части:
             <select v-model="partsMode" style="font-size: 12px; background: #333; color: #ccc; border: 1px solid #555; border-radius: 6px; padding: 4px;">
               <option value="auto">авто</option>
@@ -58,6 +58,13 @@
               <option value="off">выкл</option>
             </select>
           </label>
+          <span style="font-size: 12px; font-weight: bold; margin-top: 6px;">Инструменты</span>
+          <button class="pepa-hud-btn" style="text-align: left;" :class="{ active: tool2DUi === 'view' }" @click="setTool2D('view')">&#128070; Просмотр</button>
+          <button class="pepa-hud-btn" style="text-align: left;" :class="{ active: tool2DUi === 'cut' }" @click="setTool2D('cut')">&#9986;&#65039; Резы</button>
+          <button class="pepa-hud-btn" style="text-align: left;" :class="{ active: tool2DUi === 'move' }" @click="setTool2D('move')">&#9995;&#65039; Перемещение</button>
+          <button class="pepa-hud-btn" style="text-align: left;" :disabled="!undoCount2D" @click="undoSeamUi">&#8617;&#65039; Отменить действие</button>
+          <button class="pepa-hud-btn" style="text-align: left;" :disabled="!hasSel2D" @click="rotateSel2D">&#128260; Повернуть 90&deg;</button>
+          <span style="font-size: 11px; color: #9ca3af; line-height: 1.35;">{{ toolHint2D }}</span>
         </div>
       </div>
     </div>
@@ -244,16 +251,18 @@ const canvas2D = ref<HTMLCanvasElement | null>(null);
 const mtlData = ref<string | null>(null)
 const textureMap = ref<Record<string, string>>({})
 const showWireframe3D = ref(false); // [WIRE-TOGGLE1]
-const showWireframe2D = ref(true);
-const showIslands2D = ref(true);
+const showWireframe2D = ref(false);
+const showIslands2D = ref(false);
 const partsMode = ref('auto'); // [82-A] режим разбиения на части
+const uiActions2D: any = {}; const tool2DUi = ref('view'); const undoCount2D = ref(0); const hasSel2D = ref(false); const toolHint2D = ref(''); // [PANEL3]
+const setTool2D = (t: string) => { if (uiActions2D.setTool) uiActions2D.setTool(t); }; const undoSeamUi = () => { if (uiActions2D.undo) uiActions2D.undo(); }; const rotateSel2D = () => { if (uiActions2D.rotate) uiActions2D.rotate(); }; const redraw2D = () => { if (uiActions2D.draw) uiActions2D.draw(); }; // [PANEL3]
 const drawerOpen = ref(false); // [UI-FULL1] скрытая панель управления
 const viewMode = ref<'split' | '3d' | '2d'>('split'); // [UI-FULL1] режимы
 const themeMode = ref<'dark' | 'light'>('dark'); // [UI-FULL1] тема
 let pageZoomBtns: Array<{ no: number; x: number; y: number; w: number; h: number; pg: any; pw: number; ph: number }> = [];
 let hoveredPageBtn: number = -1;
 let zoomedPageNo: number = -1;
-const fitAll2D = () => { zoomedPageNo = -1; view2D.scale = 1; view2D.offsetX = 0; view2D.offsetY = 0; draw2D(); };
+const fitAll2D = () => { zoomedPageNo = -1; (window as any).__frozenBase = null; view2D.scale = 1; view2D.offsetX = 0; view2D.offsetY = 0; draw2D(); };
 const zoomToPageA4 = (pg: any, pw: number, ph: number) => {
   if (!xform2D || !canvas2D.value) return;
   if (zoomedPageNo === pg.no) { fitAll2D(); return; }
@@ -435,7 +444,7 @@ const doUnfold = async () => {
   (window as any).__unfoldT055 = performance.now(); (window as any).__unfoldMs55 = 0; // [SPD-1] таймер развёртки
     const r = await invoke('unfold_mesh', {
   objData: currentObjData,
-  config: { algorithm: 'smart', parts: { mode: partsMode.value, concave_deg: 45 } } // [82-A]
+  config: { algorithm: 'smart', parts: { mode: partsMode.value, concave_deg: 45, force_cut_ids: Array.from(seamForceCutIds), never_cut_ids: Array.from(seamNeverCutIds) } } // [82-A]
 });
 unfoldData.value = r;
     console.log("[RUST RAW RESPONSE]", JSON.stringify(r)?.substring(0, 1500));
@@ -446,13 +455,14 @@ unfoldData.value = r;
         faces2D = r.faces_2d || [];
         islandIds = r.face_pieces || []; facePieces3D.value = r.face_pieces || []; // [SEAM3D1]
         (r.vertices_2d || []).forEach((v: any) => { v[1] = -v[1]; }); // [TEX-M] ядро отдаёт y вверх (unfold_hinge n2=[-uy,ux]), рендер рисует y вниз — разворачиваем данные один раз при загрузке
-        (r.pieces || []).forEach((p: any) => { (p.outline_2d || []).forEach((v: any) => { v[1] = -v[1]; }); (p.cut_lines || []).forEach((s: any) => { s[0][1] = -s[0][1]; s[1][1] = -s[1][1]; }); (p.fold_lines || []).forEach((s: any) => { s[0][1] = -s[0][1]; s[1][1] = -s[1][1]; }); }); // [TEX-M]
+        (r.pieces || []).forEach((p: any) => { (p.outline_2d || []).forEach((v: any) => { v[1] = -v[1]; }); (p.cut_lines || []).forEach((s: any) => { s[0][1] = -s[0][1]; s[1][1] = -s[1][1]; }); (p.fold_lines || []).forEach((s: any) => { s[0][1] = -s[0][1]; s[1][1] = -s[1][1]; }); (p.flat_lines || []).forEach((s: any) => { s[0][1] = -s[0][1]; s[1][1] = -s[1][1]; }); // [FLAT-FLIP1]
+    }); // [TEX-M]
         buildTexFaces(unref(currentObjData)); // [TEX-A] UV из OBJ (до раскладки)
         hoveredFace2D = -1; hoveredFaceSync.value = -1; selectedPieceId2D = null; selectedPieceFaces3D.value = []; // [HOVER-2D1] [SEL-PIECE1] сброс подсветки при новой развёртке
         pieces2D = layoutPieces78(r.pieces || []); // [80-A] раскладка полками
         loadTexImages(); // [TEX-A] картинки + текстурный слой
         lastMetrics = { vertex_count: (r.vertices_2d || []).length, face_count: (r.faces || []).length, islands: new Set(r.face_pieces || []).size, total_area: 0 }; // FIX40
-        view2D.scale = 1; view2D.offsetX = 0; view2D.offsetY = 0; view2D.autoFitDone = true;
+        if (!(window as any).__keepView2D) { (window as any).__frozenBase = null; view2D.scale = 1; view2D.offsetX = 0; view2D.offsetY = 0; } view2D.autoFitDone = true; // [SEAM-EDIT2] при правке шва сохраняем масштаб и сдвиг
       // islandIds deprecated
       // degenerateIslands deprecated
       await nextTick();
@@ -476,6 +486,8 @@ let pieces2D = [];
 let view2D = { scale: 1, offsetX: 0, offsetY: 0, isDragging: false, lastX: 0, lastY: 0 };
 let hoveredFace2D: number = -1; // [HOVER-2D1] индекс грани под курсором на 2D-развёртке
 let hoveredCutId2D: number = -1; // [CUT-PAIR1]
+const seamForceCutIds = new Set<number>(); const seamNeverCutIds = new Set<number>(); const seamUndoStack: any[] = []; // [UNDO1] // [SEAM-EDIT1] ручные правки швов (id рёбер меша)
+let editMode2D = false; let hoveredFoldId2D = -1; // [EDIT-MODE1]
 const hoveredFaceSync = ref<number>(-1);
 const facePieces3D = ref<number[]>([]); // [SEAM3D1] // [HOVER-SYNC1] синхронный индекс грани 2D <-> 3D
 const onHoverFace3D = (fi: number) => { if (hoveredFace2D !== fi) { hoveredFace2D = fi; draw2D(); } }; // [HOVER-SYNC1]
@@ -848,6 +860,7 @@ const layoutPieces78 = (pieces) => {
     (p.outline_2d || []).forEach(v => { v[0] += dx; v[1] += dy; });
     (p.cut_lines || []).forEach(s => { s[0][0] += dx; s[0][1] += dy; s[1][0] += dx; s[1][1] += dy; });
     (p.fold_lines || []).forEach(s => { s[0][0] += dx; s[0][1] += dy; s[1][0] += dx; s[1][1] += dy; });
+    (p.flat_lines || []).forEach((s: any) => { s[0][0] += dx; s[0][1] += dy; s[1][0] += dx; s[1][1] += dy; }); // [FLAT1]
   };
   // [TEX-A] сдвигаем 2D-грани вместе с деталями (текстуры совпадают с раскладкой)
   const idSetT: any = new Map();
@@ -868,7 +881,7 @@ const layoutPieces78 = (pieces) => {
   // [PAG-1] постраничная раскладка A4 (WYSIWYG с PDF55): масштаб по крупнейшей детали, страницы 190x277мм, сетка страниц
   let maxW55: any = 0; let maxH55: any = 0;
   boxes.forEach((b: any) => { if (b.w > maxW55) { maxW55 = b.w; } if (b.h > maxH55) { maxH55 = b.h; } });
-  const mmpu55: any = Math.max(2, Math.min(400, Math.min(170 / maxW55, 270 / maxH55)));
+  const mmpu55: any = (((window as any).__keepView2D && (window as any).__mmpu55prev) ? (window as any).__mmpu55prev : (Math.max(2, Math.min(400, Math.min(170 / maxW55, 270 / maxH55))))); (window as any).__mmpu55prev = mmpu55; // [SCALE-KEEP1]
   // [PAG-5] аспект-подгонка отключена (давала полосу); аспект области пишется при отрисовке
   // [PAG-8] A4 page layout: sheet 190x277mm (A4 minus printer margins), pieces zone 170x270mm (tab reserve)
   // [PAG-8] zoom knob: __a4Zoom55 in app console (0.5 = half scale, fewer sheets)
@@ -915,7 +928,7 @@ const layoutPieces78 = (pieces) => {
   const fillP9: any = nP8 > 0 ? Math.round(100 * areaP9 / (nP8 * CW8 * CH8)) : 0;
   // [PAG-9] apply: rotate geometry+texture faces together (UV untouched), then shift to slot
   texShiftHits = 0;
-  const rot90cw = (p: any) => { const rp = (t: any) => { const x = t[0], y = t[1]; t[0] = y; t[1] = -x; }; (p.outline_2d || []).forEach(rp); (p.cut_lines || []).forEach((s: any) => { rp(s[0]); rp(s[1]); }); (p.fold_lines || []).forEach((s: any) => { rp(s[0]); rp(s[1]); }); };
+  const rot90cw = (p: any) => { const rp = (t: any) => { const x = t[0], y = t[1]; t[0] = y; t[1] = -x; }; (p.outline_2d || []).forEach(rp); (p.cut_lines || []).forEach((s: any) => { rp(s[0]); rp(s[1]); }); (p.fold_lines || []).forEach((s: any) => { rp(s[0]); rp(s[1]); }); (p.flat_lines || []).forEach((s: any) => { rp(s[0]); rp(s[1]); }); };
   const rotFacesOf = (pid: any) => {
     if (!islandIds || !islandIds.length || !faces2D || !faces2D.length || !vertices2D || !vertices2D.length) return;
     const doneR: any = new Map();
@@ -923,13 +936,64 @@ const layoutPieces78 = (pieces) => {
   };
   const bb9 = (p: any) => { let mnx = Infinity, mny = Infinity, mxx = -Infinity, mxy = -Infinity; const u = (x: any, y: any) => { if (x < mnx) mnx = x; if (x > mxx) mxx = x; if (y < mny) mny = y; if (y > mxy) mxy = y; }; (p.outline_2d || []).forEach((v: any) => u(v[0], v[1])); (p.cut_lines || []).forEach((s: any) => { u(s[0][0], s[0][1]); u(s[1][0], s[1][1]); }); (p.fold_lines || []).forEach((s: any) => { u(s[0][0], s[0][1]); u(s[1][0], s[1][1]); }); return isFinite(mnx) ? [mnx, mny, mxx, mxy] : [0, 0, 0, 0]; };
   const listP8: any = [];
+  const stk: any = (window as any).__stickyPrev; // [STICKY1]
+  if ((window as any).__keepView2D && stk && stk.owner && islandIds && islandIds.length) {
+    let okAll = true; const info: any[] = [];
+    placeP9.forEach((pl: any) => { const b: any = boxes[pl.bi]; const pk = pieceKeyOf(b.p, pl.bi); if (pk === null) { okAll = false; return; } const votes: any = new Map(); let cnt = 0; for (let fi = 0; fi < islandIds.length; fi++) { if (islandIds[fi] !== pk) continue; cnt++; const r = stk.owner.get(fi); if (r !== undefined) votes.set(r, (votes.get(r) || 0) + 1); } let best = -1, bv = 0; votes.forEach((v: any, r: any) => { if (v > bv) { bv = v; best = r; } }); info.push({ pl, cnt, best }); });
+    if (okAll) { const claimed: any = new Set(); const occ: any[] = []; const sorted: any[] = info.sort((a: any, b: any) => b.cnt - a.cnt); sorted.forEach((o: any) => { const rec = stk.recs[o.best]; if (!rec || claimed.has(o.best)) return; claimed.add(o.best); o.pl.rot = rec.rot; o.pl.abs = { x: rec.x, y: rec.y }; o.done = true; const bb0: any = boxes[o.pl.bi]; const ww0 = o.pl.rot ? bb0.h : bb0.w, hh0 = o.pl.rot ? bb0.w : bb0.h; occ.push({ x: rec.x, y: rec.y, w: Math.min(rec.w, ww0), h: Math.min(rec.h, hh0) }); }); sorted.forEach((o: any) => { if (o.done) return; const rec = stk.recs[o.best]; const b: any = boxes[o.pl.bi]; const w = o.pl.rot ? b.h : b.w, h = o.pl.rot ? b.w : b.h; const g = gapP8; const par: any = rec ? { x: rec.x, y: rec.y, w: rec.w, h: rec.h } : null; const srcs: any[] = par ? [par].concat(occ) : occ; const cands: any[] = []; srcs.forEach((r: any) => { cands.push({ x: r.x + r.w + g, y: r.y }, { x: r.x - w - g, y: r.y }, { x: r.x, y: r.y + r.h + g }, { x: r.x, y: r.y - h - g }); }); if (par) { const st = Math.max(Math.min(w, h) / 6, g); for (let k = 1; k <= 120; k++) { const rr = k * st; for (let an0 = 0; an0 < 16; an0++) { const an = an0 * Math.PI / 8; cands.push({ x: par.x + rr * Math.cos(an), y: par.y + rr * Math.sin(an) }); } } } const hit = (c: any) => occ.some((r: any) => c.x < r.x + r.w + g * 0.5 && c.x + w + g * 0.5 > r.x && c.y < r.y + r.h + g * 0.5 && c.y + h + g * 0.5 > r.y); const cx0 = par ? par.x + par.w / 2 : 0, cy0 = par ? par.y + par.h / 2 : 0; let bestC: any = null, bd = Infinity; const PWd = PAGEW8 + PGAP8, PHd = PAGEH8 + PGAP8; const pcol = Math.max(0, Math.floor(cx0 / PWd)), prow = Math.max(0, Math.floor(cy0 / PHd)); const fits = (c: any) => { if (c.x < pcol * PWd - 1e-9 || c.y < prow * PHd - 1e-9) return false; return c.x - pcol * PWd + w <= PAGEW8 + 1e-9 && c.y - prow * PHd + h <= PAGEH8 + 1e-9; }; cands.forEach((c: any) => { if (!fits(c) || hit(c)) return; const d = (c.x + w / 2 - cx0) * (c.x + w / 2 - cx0) + (c.y + h / 2 - cy0) * (c.y + h / 2 - cy0); if (d < bd) { bd = d; bestC = c; } }); if (!bestC) { bestC = par ? { x: par.x + par.w * 0.5, y: par.y + par.h * 0.5 } : { x: 0, y: 0 }; } o.pl.abs = { x: bestC.x, y: bestC.y }; occ.push({ x: bestC.x, y: bestC.y, w, h }); }); } // [FREESPOT1]
+    console.log('[STICKY1] okAll=' + okAll + ' ' + JSON.stringify(info.map((o: any) => ({ cnt: o.cnt, best: o.best, abs: o.pl.abs, rot: o.pl.rot })))); // [STICKY-LOG1]
+    const prevXY: any = (window as any).__prevFaceXY; (window as any).__prevFaceXY = null; // [KEEP-POS1]
+    if (prevXY) {
+      const fits: any[] = [];
+      info.forEach((o: any) => {
+        const b: any = boxes[o.pl.bi]; const pk = pieceKeyOf(b.p, o.pl.bi); if (pk === null) return;
+        const P: number[][] = [], Q: number[][] = []; let bad = false;
+        for (let fi = 0; fi < Math.min(islandIds.length, faces2D.length) && !bad; fi++) {
+          if (islandIds[fi] !== pk) continue;
+          const q: any = prevXY.get(fi); const f: any = faces2D[fi];
+          if (!q || !f || q.length !== f.length * 2) { bad = true; break; }
+          for (let j = 0; j < f.length; j++) { const v: any = vertices2D[f[j]]; if (!v) { bad = true; break; } P.push([v[0], v[1]]); Q.push([q[2 * j], q[2 * j + 1]]); }
+        }
+        if (bad || !P.length) return;
+        let mpx = 0, mpy = 0, mqx = 0, mqy = 0; const n = P.length;
+        for (let i = 0; i < n; i++) { mpx += P[i][0]; mpy += P[i][1]; mqx += Q[i][0]; mqy += Q[i][1]; }
+        mpx /= n; mpy /= n; mqx /= n; mqy /= n;
+        let cc = 0, ss = 0;
+        for (let i = 0; i < n; i++) { const px = P[i][0] - mpx, py = P[i][1] - mpy, qx = Q[i][0] - mqx, qy = Q[i][1] - mqy; cc += px * qx + py * qy; ss += px * qy - py * qx; }
+        const th = Math.atan2(ss, cc); let cs = Math.cos(th), sn = Math.sin(th);
+        const isId = Math.abs(th) < 1e-4, isR = Math.abs(th + Math.PI / 2) < 1e-4;
+        if (isId) { cs = 1; sn = 0; } else if (isR) { cs = 0; sn = -1; }
+        const tx = mqx - (cs * mpx - sn * mpy), ty = mqy - (sn * mpx + cs * mpy);
+        let err = 0; for (let i = 0; i < n; i++) { const ex = cs * P[i][0] - sn * P[i][1] + tx - Q[i][0], ey = sn * P[i][0] + cs * P[i][1] + ty - Q[i][1]; err = Math.max(err, Math.hypot(ex, ey)); }
+        if (err > 1e-3) return;
+        const bb: any = bb9(b.p); let abs: any, w: number, h: number, rot = false;
+        if (isId) { abs = { x: bb[0] + tx, y: bb[1] + ty }; w = bb[2] - bb[0]; h = bb[3] - bb[1]; }
+        else if (isR) { abs = { x: bb[1] + tx, y: -bb[2] + ty }; w = bb[3] - bb[1]; h = bb[2] - bb[0]; rot = true; }
+        else {
+          const RT = (v: any) => { const x = v[0], y = v[1]; v[0] = cs * x - sn * y + tx; v[1] = sn * x + cs * y + ty; };
+          (b.p.outline_2d || []).forEach(RT);
+          [b.p.cut_lines, b.p.fold_lines, b.p.flat_lines].forEach((ls: any) => (ls || []).forEach((s: any) => { RT(s[0]); RT(s[1]); }));
+          const seenV: any = new Set();
+          for (let fi = 0; fi < Math.min(islandIds.length, faces2D.length); fi++) { if (islandIds[fi] !== pk) continue; const f: any = faces2D[fi]; if (!f) continue; f.forEach((vi: number) => { if (seenV.has(vi)) return; seenV.add(vi); const v: any = vertices2D[vi]; if (v) RT(v); }); }
+          const bb2: any = bb9(b.p); abs = { x: bb2[0], y: bb2[1] }; w = bb2[2] - bb2[0]; h = bb2[3] - bb2[1];
+        }
+        fits.push({ o, abs, w, h, rot });
+      });
+      const grp: any = new Map();
+      fits.forEach((r: any) => { const k = r.o.best; if (!grp.has(k)) grp.set(k, []); grp.get(k).push(r); });
+      grp.forEach((arr: any[]) => { if (arr.length < 2) return; arr.sort((a: any, b: any) => b.o.cnt - a.o.cnt); const A: any = arr[0]; const ax = A.abs.x + A.w / 2, ay = A.abs.y + A.h / 2; for (let i = 1; i < arr.length; i++) { const r: any = arr[i]; const dx = r.abs.x + r.w / 2 - ax, dy = r.abs.y + r.h / 2 - ay; const L = Math.hypot(dx, dy) || 1; const d = Math.max(gapP8 * 2, 0.02); r.abs.x += dx / L * d; r.abs.y += dy / L * d; } });
+      fits.forEach((r: any) => { r.o.pl.rot = r.rot; r.o.pl.abs = r.abs; r.o.done = true; });
+      console.log('[KEEP-POS1] подогнано ' + fits.length + ' из ' + info.length);
+    }
+  } // [STICKY1]
   placeP9.forEach((pl: any) => {
     const ox: any = (pl.page % colsP8) * (PAGEW8 + PGAP8), oy: any = Math.floor(pl.page / colsP8) * (PAGEH8 + PGAP8), b: any = boxes[pl.bi];
     if (pl.rot) { rot90cw(b.p); const pk0 = pieceKeyOf(b.p, pl.bi); if (pk0 !== null) rotFacesOf(pk0); }
-    const q = bb9(b.p), dx: any = ox + pl.x - q[0], dy: any = oy + pl.y - q[1];
+    const q = bb9(b.p), dx: any = (pl.abs ? pl.abs.x : ox + pl.x) - q[0], dy: any = (pl.abs ? pl.abs.y : oy + pl.y) - q[1];
     shift(b.p, dx, dy);
     const pk = pieceKeyOf(b.p, pl.bi); if (pk !== null) shiftFacesOf(pk, dx, dy);
   });
+  { const owner: any = new Map(), recs: any[] = []; if (islandIds && islandIds.length) { placeP9.forEach((pl: any) => { const b: any = boxes[pl.bi]; const pk = pieceKeyOf(b.p, pl.bi); if (pk === null) return; const q = bb9(b.p); const id = recs.length; recs.push({ x: q[0], y: q[1], w: q[2] - q[0], h: q[3] - q[1], rot: !!pl.rot }); for (let fi = 0; fi < islandIds.length; fi++) { if (islandIds[fi] === pk) owner.set(fi, id); } }); } (window as any).__stickyPrev = { owner, recs }; } // [STICKY1]
   for (let k = 0; k < nP8; k++) listP8.push({ x: (k % colsP8) * (PAGEW8 + PGAP8), y: Math.floor(k / colsP8) * (PAGEH8 + PGAP8), no: k + 1 });
   (window as any).__pageInfo55 = { count: nP8, cols: colsP8, rows: Math.ceil(nP8 / colsP8), w: PAGEW8, h: PAGEH8, mmpu: mmpuP8, list: listP8 }; // [PAG-8] sheet frames for draw2D78
   console.log("[PAG-9] \u043B\u0438\u0441\u0442\u043E\u0432 " + nP8 + ", \u0434\u0435\u0442\u0430\u043B\u0435\u0439 " + boxes.length + ", \u0437\u0430\u043F\u043E\u043B\u043D\u0435\u043D\u0438\u0435 " + fillP9 + "%, \u043C\u0430\u0441\u0448\u0442\u0430\u0431 " + mmpuP8.toFixed(2) + " \u043C\u043C/\u044E\u043D\u0438\u0442"); // [PAG-9]
@@ -982,7 +1046,7 @@ const draw2D78 = () => {
     (W - 2 * pad) / Math.max(1e-9, maxX - minX),
     (H - 2 * pad) / Math.max(1e-9, maxY - minY)
   );
-  const totalScale = baseScale * (view2D.scale || 1);
+  const __fz: any = (window as any).__frozenBase; const baseScaleU = __fz ? __fz.baseScale : baseScale; if (__fz) { minX = __fz.minX; minY = __fz.minY; } (window as any).__lastBase = { baseScale: baseScaleU, minX, minY }; const totalScale = baseScaleU * (view2D.scale || 1); // [FREEZE1]
   const tx = (x) => (x - minX) * totalScale + (view2D.offsetX || 0) + pad;
   const ty = (y) => (y - minY) * totalScale + (view2D.offsetY || 0) + pad;
   xform2D = { minX, minY, totalScale, pad, ox: view2D.offsetX || 0, oy: view2D.offsetY || 0 }; // [HOVER-2D1]
@@ -1003,6 +1067,9 @@ const draw2D78 = () => {
   if (texLayer && texLayer.canvas && texLayer.drawn > 0) {
     ctx.drawImage(texLayer.canvas, tx(texLayer.minX), ty(texLayer.minY), texLayer.w * totalScale, texLayer.h * totalScale);
   }
+  // [VIEW-FLAGS1] Острова / Сетка
+  if (showIslands2D.value) { ctx.save(); (pieces || []).forEach((p: any, idx: number) => { const o: any = p.outline_2d || []; if (o.length < 3) return; ctx.beginPath(); ctx.moveTo(tx(o[0][0]), ty(o[0][1])); for (let i = 1; i < o.length; i++) ctx.lineTo(tx(o[i][0]), ty(o[i][1])); ctx.closePath(); ctx.fillStyle = 'hsla(' + ((idx * 47) % 360) + ', 70%, 55%, 0.28)'; ctx.fill(); }); ctx.restore(); }
+  if (showWireframe2D.value && faces2D && vertices2D) { ctx.save(); ctx.strokeStyle = 'rgba(60,60,60,0.45)'; ctx.lineWidth = 0.6; ctx.beginPath(); for (let fi = 0; fi < faces2D.length; fi++) { const f: any = faces2D[fi]; if (!f || f.length < 3) continue; for (let k = 0; k < f.length; k++) { const a: any = vertices2D[f[k]], b: any = vertices2D[f[(k + 1) % f.length]]; if (!a || !b) continue; ctx.moveTo(tx(a[0]), ty(a[1])); ctx.lineTo(tx(b[0]), ty(b[1])); } } ctx.stroke(); ctx.restore(); }
   // [SEL-PIECE1] подсветка всей выбранной детали на 2D-развёртке
   if (selectedPieceId2D !== null && islandIds && faces2D && vertices2D) {
     ctx.save();
@@ -1055,6 +1122,10 @@ const draw2D78 = () => {
   if (hoveredCutId2D >= 0) { ctx.save(); ctx.strokeStyle = '#ff00ff'; ctx.fillStyle = '#ff00ff'; ctx.lineWidth = 4; ctx.lineCap = 'round'; const runs: any[] = []; ctx.beginPath(); (pieces || []).forEach((p: any) => { const ids: any = p.cut_edge_ids || []; let cur: any = null; (p.cut_lines || []).forEach((s: any, i: number) => { if (ids[i] === hoveredCutId2D) { ctx.moveTo(tx(s[0][0]), ty(s[0][1])); ctx.lineTo(tx(s[1][0]), ty(s[1][1])); if (!cur || cur.last !== i - 1) { cur = { sx: 0, sy: 0, n: 0, last: i }; runs.push(cur); } cur.sx += tx((s[0][0] + s[1][0]) / 2); cur.sy += ty((s[0][1] + s[1][1]) / 2); cur.n++; cur.last = i; } }); }); ctx.stroke();
     if (runs.length >= 2) { const a: any = runs[0], b: any = runs[1]; const ax = a.sx / a.n, ay = a.sy / a.n, bx = b.sx / b.n, by = b.sy / b.n; const ang = Math.atan2(by - ay, bx - ax); const head = (x: number, y: number, th: number) => { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 14 * Math.cos(th - 0.4), y - 14 * Math.sin(th - 0.4)); ctx.lineTo(x - 14 * Math.cos(th + 0.4), y - 14 * Math.sin(th + 0.4)); ctx.closePath(); ctx.fill(); }; ctx.lineWidth = 2; ctx.setLineDash([8, 5]); ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.setLineDash([]); head(bx, by, ang); head(ax, ay, ang + Math.PI); }
     ctx.restore(); } // [CUT-PAIR2] стрелка между парными сторонами реза
+  { const w: any = window; const ps: any[] = pieces || []; const sig = ps.length + ":" + ps.reduce((s: number, p: any) => s + (p.flat_lines ? p.flat_lines.length : -1000), 0); if (w.__flatDbg !== sig) { w.__flatDbg = sig; console.log("[FLAT-DBG] pieces", ps.length, "flat_lines", ps.map((p: any) => (p.flat_lines ? p.flat_lines.length : "нет")), "flat_ids", ps.map((p: any) => (p.flat_edge_ids ? p.flat_edge_ids.length : "нет")), "fold", ps.map((p: any) => (p.fold_lines ? p.fold_lines.length : 0))); } } // [FLAT-DBG]
+{ const w: any = window; const ps: any[] = pieces || []; const sig = ps.length + ":" + ps.reduce((s: number, p: any) => s + (p.flat_lines ? p.flat_lines.length : -1000), 0); if (w.__flatDbg !== sig) { w.__flatDbg = sig; console.log("[FLAT-DBG] pieces", ps.length, "flat_lines", ps.map((p: any) => (p.flat_lines ? p.flat_lines.length : "нет")), "flat_ids", ps.map((p: any) => (p.flat_edge_ids ? p.flat_edge_ids.length : "нет")), "fold", ps.map((p: any) => (p.fold_lines ? p.fold_lines.length : 0))); } } // [FLAT-DBG]
+{ const w: any = window; const ps: any[] = pieces || []; const sig2 = ps.length + ':' + ps.reduce((s: number, p: any) => s + (p.flat_lines ? p.flat_lines.length : 0) + (p.fold_lines ? p.fold_lines.length : 0), 0); if (w.__ghostSig !== sig2) { w.__ghostSig = sig2; const rep: any[] = []; ps.forEach((p: any, pi: number) => { const o: any = p.outline_2d || []; if (o.length < 3) return; let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity; o.forEach((v: any) => { if (v[0] < a) a = v[0]; if (v[0] > c) c = v[0]; if (v[1] < b) b = v[1]; if (v[1] > d) d = v[1]; }); const m = 0.02 * Math.max(c - a, d - b) + 1e-6; let out = 0, tot = 0; [p.fold_lines, p.flat_lines, p.cut_lines].forEach((ls: any) => (ls || []).forEach((s: any) => { tot++; [s[0], s[1]].forEach((q: any) => { if (q[0] < a - m || q[0] > c + m || q[1] < b - m || q[1] > d + m) out++; }); })); if (out > 0) rep.push({ pi, out, tot, id: p.id }); }); console.log('[GHOST-DBG] деталей с линиями вне контура:', rep.length, JSON.stringify(rep.slice(0, 20))); } }
+  if (hoveredFoldId2D >= 0) { ctx.save(); ctx.strokeStyle = '#ff8c00'; ctx.lineWidth = 4; ctx.lineCap = 'round'; const hv: any = (window as any).__hov2 || { mx: 0, my: 0 }; let bs: any = null, bdd = Infinity, nm = 0; (pieces || []).forEach((p: any) => { [[p.fold_edge_ids, p.fold_lines], [p.flat_edge_ids, p.flat_lines]].forEach(([ids0, ln0]: any) => { const ids: any = ids0 || []; (ln0 || []).forEach((s: any, i: number) => { if (ids[i] !== hoveredFoldId2D) return; nm++; const x0 = tx(s[0][0]), y0 = ty(s[0][1]), x1 = tx(s[1][0]), y1 = ty(s[1][1]); const dx = x1 - x0, dy = y1 - y0; const l2 = dx * dx + dy * dy; let u = l2 > 0 ? ((hv.mx - x0) * dx + (hv.my - y0) * dy) / l2 : 0; u = Math.max(0, Math.min(1, u)); const d = Math.hypot(x0 + u * dx - hv.mx, y0 + u * dy - hv.my); if (d < bdd) { bdd = d; bs = [x0, y0, x1, y1]; } }); }); }); if (nm > 1 && (window as any).__dupLog !== hoveredFoldId2D) { (window as any).__dupLog = hoveredFoldId2D; console.log('[FOLD-DUP] id', hoveredFoldId2D, 'сегментов', nm); } if (bs && bdd < 14) { ctx.beginPath(); ctx.moveTo(bs[0], bs[1]); ctx.lineTo(bs[2], bs[3]); ctx.stroke(); } ctx.restore(); } // [EDIT-MODE2]
   // [PAG-2] рамки страниц A4 + номера страниц (постраничный вид)
   { const wasMs55: any = (window as any).__unfoldMs55; if ((window as any).__unfoldT055 > 0 && !wasMs55) { (window as any).__unfoldMs55 = Math.round(performance.now() - (window as any).__unfoldT055); console.log("[SPD-2] развёртка: " + ((window as any).__unfoldMs55 / 1000).toFixed(1) + " с"); } } // [SPD-1]+[FIX72]
   (window as any).__viewAspect55 = ctx.canvas.width / Math.max(1, ctx.canvas.height); // [PAG-4] аспект области 2D для раскладки
@@ -1482,7 +1553,30 @@ onMounted(() => {
   resize2D();
   if (!(canvas as any).__fix40r) { (canvas as any).__fix40r = true; window.addEventListener('resize', resize2D); } // FIX41
 
-  canvas.addEventListener('mousedown', (e) => {
+  const undoSeam = () => { if ((window as any).__seamBusy) return; const u: any = seamUndoStack.pop(); if (!u) return; if (u.t) { undoPiece2D(u); return; } if (u.f) seamForceCutIds.add(u.eid); else seamForceCutIds.delete(u.eid); if (u.n) seamNeverCutIds.add(u.eid); else seamNeverCutIds.delete(u.eid); console.log('[SEAM-UNDO1]', u.eid, 'force=', seamForceCutIds.size, 'never=', seamNeverCutIds.size, 'осталось', seamUndoStack.length); (window as any).__seamBusy = true; try { snapFaceXY2D(); } catch (e) { } (window as any).__frozenBase = (window as any).__lastBase || null; (window as any).__keepView2D = true; doUnfold().finally(() => { (window as any).__keepView2D = false; (window as any).__seamBusy = false; }); }; window.addEventListener('keydown', (e: any) => { const tg = document.activeElement?.tagName; if (tg === 'INPUT' || tg === 'TEXTAREA') return; if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z' || e.key === '\u044f' || e.key === '\u042f')) { e.preventDefault(); undoSeam(); } }); // [UNDO1]
+let moveMode2D = false; let selPiece2D: any = null; let pieceDrag2D: any = null; // [PANEL1]
+const pieceKeyFor2D = (p: any, i: number, ids: Set<any>): any => { if (ids.has(p.id)) return p.id; if (ids.has(p.part_id)) return p.part_id; if (ids.has(i)) return i; return null; }; // [PANEL1]
+const pieceAtFace2D = (fi: number): any => { if (fi < 0 || !islandIds || fi >= islandIds.length) return null; const pk = islandIds[fi]; const ids = new Set<any>(islandIds as any); const ps: any[] = (pieces2D as any) || []; for (let i = 0; i < ps.length; i++) { if (pieceKeyFor2D(ps[i], i, ids) === pk) return { p: ps[i], pk }; } return null; }; // [PANEL1]
+const pieceVerts2D = (pk: any): number[] => { const out: number[] = []; const seen = new Set<number>(); const n = Math.min(islandIds.length, faces2D.length); for (let fi = 0; fi < n; fi++) { if (islandIds[fi] !== pk) continue; const f: any = faces2D[fi]; if (!f) continue; f.forEach((vi: number) => { if (!seen.has(vi)) { seen.add(vi); out.push(vi); } }); } return out; }; // [PANEL1]
+const mapPiece2D = (p: any, vs: number[], fn: (v: number[]) => void) => { (p.outline_2d || []).forEach((v: any) => fn(v)); [p.cut_lines, p.fold_lines, p.flat_lines].forEach((ls: any) => (ls || []).forEach((s: any) => { fn(s[0]); fn(s[1]); })); vs.forEach((vi: number) => { const v: any = vertices2D[vi]; if (v) fn(v); }); }; // [PANEL1]
+const pieceBox2D = (p: any): number[] => { let mnx = Infinity, mny = Infinity, mxx = -Infinity, mxy = -Infinity; const u = (x: number, y: number) => { if (x < mnx) mnx = x; if (x > mxx) mxx = x; if (y < mny) mny = y; if (y > mxy) mxy = y; }; (p.outline_2d || []).forEach((v: any) => u(v[0], v[1])); (p.cut_lines || []).forEach((s: any) => { u(s[0][0], s[0][1]); u(s[1][0], s[1][1]); }); (p.fold_lines || []).forEach((s: any) => { u(s[0][0], s[0][1]); u(s[1][0], s[1][1]); }); return isFinite(mnx) ? [mnx, mny, mxx, mxy] : [0, 0, 0, 0]; }; // [PANEL1]
+const stickyRec2D = (pk: any): any => { const stk: any = (window as any).__stickyPrev; if (!stk || !stk.owner) return null; const n = Math.min(islandIds.length, faces2D.length); for (let fi = 0; fi < n; fi++) { if (islandIds[fi] === pk) { const rid = stk.owner.get(fi); return rid === undefined ? null : (stk.recs[rid] || null); } } return null; }; // [PANEL1]
+const syncSticky2D = (p: any, pk: any) => { const r: any = stickyRec2D(pk); if (!r) return; const q = pieceBox2D(p); r.x = q[0]; r.y = q[1]; r.w = q[2] - q[0]; r.h = q[3] - q[1]; }; // [PANEL1]
+const clampToPage2D = (p: any, pk: any) => { const pi: any = (window as any).__pageInfo55; if (!pi || !pi.list || !pi.list.length) return; const q = pieceBox2D(p); const cx = (q[0] + q[2]) / 2, cy = (q[1] + q[3]) / 2; let best: any = null, bd = Infinity; pi.list.forEach((pg: any) => { const ddx = Math.max(pg.x - cx, 0, cx - (pg.x + pi.w)), ddy = Math.max(pg.y - cy, 0, cy - (pg.y + pi.h)); const d = ddx * ddx + ddy * ddy; if (d < bd) { bd = d; best = pg; } }); if (!best) return; const w = q[2] - q[0], h = q[3] - q[1]; const nx = w >= pi.w ? best.x : Math.min(Math.max(q[0], best.x), best.x + pi.w - w); const ny = h >= pi.h ? best.y : Math.min(Math.max(q[1], best.y), best.y + pi.h - h); const dx = nx - q[0], dy = ny - q[1]; if (Math.abs(dx) < 1e-12 && Math.abs(dy) < 1e-12) return; mapPiece2D(p, pieceVerts2D(pk), (v: number[]) => { v[0] += dx; v[1] += dy; }); }; // [PANEL1]
+const rotatePiece2D = (p: any, pk: any) => { if (!(window as any).__noUndoPush) { const q0 = pieceBox2D(p); seamUndoStack.push({ t: 'rot', fi: faceOfPiece2D(pk), x: q0[0], y: q0[1] }); } const rec: any = stickyRec2D(pk); const cw = !(rec && rec.rot); const q = pieceBox2D(p); const cx = (q[0] + q[2]) / 2, cy = (q[1] + q[3]) / 2; mapPiece2D(p, pieceVerts2D(pk), (v: number[]) => { const x = v[0] - cx, y = v[1] - cy; if (cw) { v[0] = cx + y; v[1] = cy - x; } else { v[0] = cx - y; v[1] = cy + x; } }); clampToPage2D(p, pk); syncSticky2D(p, pk); const r2: any = stickyRec2D(pk); if (r2) r2.rot = cw; buildTexLayer(); draw2D(); }; // [PANEL1]
+const snapFaceXY2D = () => { const m = new Map<number, number[]>(); const n = faces2D ? faces2D.length : 0; for (let fi = 0; fi < n; fi++) { const f: any = faces2D[fi]; if (!f || f.length < 3) continue; const arr: number[] = []; let ok = true; for (let j = 0; j < f.length; j++) { const v: any = vertices2D[f[j]]; if (!v) { ok = false; break; } arr.push(v[0], v[1]); } if (ok) m.set(fi, arr); } (window as any).__prevFaceXY = m; }; // [KEEP-POS1]
+const faceOfPiece2D = (pk: any): number => { const n = Math.min(islandIds.length, faces2D.length); for (let fi = 0; fi < n; fi++) { if (islandIds[fi] === pk) return fi; } return -1; }; // [UNDO2]
+const undoPiece2D = (u: any) => { const hit = pieceAtFace2D(u.fi); if (!hit) return; if (u.t === 'rot') { (window as any).__noUndoPush = true; try { rotatePiece2D(hit.p, hit.pk); } finally { (window as any).__noUndoPush = false; } } const q = pieceBox2D(hit.p); const dx = u.x - q[0], dy = u.y - q[1]; mapPiece2D(hit.p, pieceVerts2D(hit.pk), (v: number[]) => { v[0] += dx; v[1] += dy; }); syncSticky2D(hit.p, hit.pk); buildTexLayer(); draw2D(); console.log('[UNDO2]', u.t, 'осталось', seamUndoStack.length); }; // [UNDO2]
+canvas.addEventListener('mousedown', (e: any) => { if (!moveMode2D || e.button !== 0) return; const rect = canvas.getBoundingClientRect(); const hit = pieceAtFace2D(pickFace2D(e.clientX - rect.left, e.clientY - rect.top)); if (!hit) return; selPiece2D = hit; texLayer = null; pieceDrag2D = { p: hit.p, pk: hit.pk, vs: pieceVerts2D(hit.pk), q0: pieceBox2D(hit.p), lx: e.clientX, ly: e.clientY }; e.stopImmediatePropagation(); e.preventDefault(); canvas.style.cursor = 'move'; }, true); // [PANEL1]
+window.addEventListener('mousemove', (e: any) => { const d: any = pieceDrag2D; const xf: any = xform2D; if (!d || !xf) return; const dx = (e.clientX - d.lx) / xf.totalScale, dy = (e.clientY - d.ly) / xf.totalScale; d.lx = e.clientX; d.ly = e.clientY; mapPiece2D(d.p, d.vs, (v: number[]) => { v[0] += dx; v[1] += dy; }); draw2D(); }); // [PANEL1]
+window.addEventListener('mouseup', () => { const d: any = pieceDrag2D; if (!d) return; pieceDrag2D = null; clampToPage2D(d.p, d.pk); syncSticky2D(d.p, d.pk); { const q1 = pieceBox2D(d.p); if (Math.abs(q1[0] - d.q0[0]) > 1e-9 || Math.abs(q1[1] - d.q0[1]) > 1e-9) seamUndoStack.push({ t: 'move', fi: faceOfPiece2D(d.pk), x: d.q0[0], y: d.q0[1] }); } buildTexLayer(); draw2D(); canvas.style.cursor = moveMode2D ? 'move' : 'grab'; }); // [PANEL1]
+canvas.addEventListener('contextmenu', (e: any) => { e.preventDefault(); if (!moveMode2D) return; const rect = canvas.getBoundingClientRect(); const hit = pieceAtFace2D(pickFace2D(e.clientX - rect.left, e.clientY - rect.top)); if (!hit) return; selPiece2D = hit; rotatePiece2D(hit.p, hit.pk); }); // [PANEL1]
+const syncUi2D = () => { if (editMode2D && moveMode2D) moveMode2D = false; if (selPiece2D && !((pieces2D as any[]) || []).includes(selPiece2D.p)) selPiece2D = null; const cur = editMode2D ? 'cut' : (moveMode2D ? 'move' : 'view'); tool2DUi.value = cur; undoCount2D.value = seamUndoStack.length; hasSel2D.value = !!selPiece2D; toolHint2D.value = cur === 'cut' ? 'Клик по сгибу или плоскому ребру разрезает деталь, клик по шву склеивает.' : (cur === 'move' ? 'Тяните деталь левой кнопкой, правый клик поворачивает на 90\u00B0.' : 'Клик выбирает деталь, перетаскивание двигает вид.'); }; // [PANEL2]
+uiActions2D.setTool = (t: string) => { editMode2D = t === 'cut'; moveMode2D = t === 'move'; hoveredFace2D = -1; hoveredFaceSync.value = -1; hoveredCutId2D = -1; hoveredFoldId2D = -1; canvas.style.cursor = moveMode2D ? 'move' : (editMode2D ? 'crosshair' : 'grab'); syncUi2D(); draw2D(); }; // [PANEL2]
+uiActions2D.undo = () => { undoSeam(); }; uiActions2D.draw = () => { draw2D(); }; // [PANEL2]
+uiActions2D.rotate = () => { if (selPiece2D) rotatePiece2D(selPiece2D.p, selPiece2D.pk); }; // [PANEL2]
+if (!(canvas as any).__ui2D) { (canvas as any).__ui2D = true; setInterval(syncUi2D, 300); syncUi2D(); } // [PANEL2]
+canvas.addEventListener('mousedown', (e) => {
     if (e.button === 0) downPos2D = { x: e.clientX, y: e.clientY };
     view2D.isDragging = true;
     view2D.lastX = e.clientX;
@@ -1496,8 +1590,35 @@ onMounted(() => {
       const mx = e.clientX - rect.left, my = e.clientY - rect.top;
       const pb = hitPageBtn(mx, my);
       if (pb) { zoomToPageA4(pb.pg, pb.pw, pb.ph); return; }
+      if (editMode2D) { // [SEAM-EDIT1] Shift+клик: рез -> сгиб (Join), сгиб -> рез (Disjoin)
+        const xf: any = xform2D;
+        if (xf && pieces2D) {
+          const wx = (mx - xf.ox - xf.pad) / xf.totalScale + xf.minX;
+          const wy = (my - xf.oy - xf.pad) / xf.totalScale + xf.minY;
+          let best = 6 / xf.totalScale; let kind = ''; let eid = -1;
+          (pieces2D || []).forEach((p: any) => {
+            const srcs: any[] = [[p.cut_lines, p.cut_edge_ids, 'cut'], [p.fold_lines, p.fold_edge_ids, 'fold'], [p.flat_lines, p.flat_edge_ids, 'fold']];
+            srcs.forEach((sr: any) => {
+              const lines: any = sr[0] || [], ids: any = sr[1] || [];
+              lines.forEach((s: any, i: number) => {
+                if (ids[i] === undefined) return;
+                const dx = s[1][0] - s[0][0], dy = s[1][1] - s[0][1]; const l2 = dx * dx + dy * dy;
+                let u = l2 > 0 ? ((wx - s[0][0]) * dx + (wy - s[0][1]) * dy) / l2 : 0; u = Math.max(0, Math.min(1, u));
+                const d = Math.hypot(s[0][0] + u * dx - wx, s[0][1] + u * dy - wy);
+                if (d < best) { best = d; kind = sr[2]; eid = ids[i]; }
+              });
+            });
+          });
+          if (eid >= 0) {
+            seamUndoStack.push({ eid, f: seamForceCutIds.has(eid), n: seamNeverCutIds.has(eid) }); if (kind === 'cut') { seamNeverCutIds.add(eid); seamForceCutIds.delete(eid); } else { seamForceCutIds.add(eid); seamNeverCutIds.delete(eid); }
+            console.log('[SEAM-EDIT1]', kind, eid, 'force=', seamForceCutIds.size, 'never=', seamNeverCutIds.size);
+            if ((window as any).__seamBusy) { return; } (window as any).__seamBusy = true; try { snapFaceXY2D(); } catch (e) { } (window as any).__frozenBase = (window as any).__lastBase || null; (window as any).__keepView2D = true; doUnfold().finally(() => { (window as any).__keepView2D = false; (window as any).__seamBusy = false; }); // [FREESPOT1]
+            return;
+          }
+        }
+      }
       const hit = pickFace2D(mx, my);
-      selectPieceByFace(hit);
+      if (!editMode2D) selectPieceByFace(hit);
     }
   });
 
@@ -1536,16 +1657,20 @@ onMounted(() => {
     const rect = canvas.getBoundingClientRect();
     const mx = e.clientX - rect.left, my = e.clientY - rect.top;
     const pb = hitPageBtn(mx, my);
-    const pNo = pb ? pb.no : -1;
+    (window as any).__hov2 = { mx, my }; const pNo = pb ? pb.no : -1;
     if (pNo !== hoveredPageBtn) { hoveredPageBtn = pNo; canvas.style.cursor = pNo >= 0 ? 'pointer' : 'grab'; draw2D(); }
     if (pNo >= 0) return;
-    const hit = pickFace2D(mx, my);
+    const hit = ((e.shiftKey || editMode2D) ? -1 : pickFace2D(mx, my));
     let cutId = -1; // [CUT-PAIR1]
     { const xf: any = xform2D; if (xf && pieces2D) { const wx = (mx - xf.ox - xf.pad) / xf.totalScale + xf.minX; const wy = (my - xf.oy - xf.pad) / xf.totalScale + xf.minY; let best = 6 / xf.totalScale; (pieces2D || []).forEach((p: any) => { const ids: any = p.cut_edge_ids || []; (p.cut_lines || []).forEach((s: any, i: number) => { if (ids[i] === undefined) return; const dx = s[1][0] - s[0][0], dy = s[1][1] - s[0][1]; const l2 = dx * dx + dy * dy; let u = l2 > 0 ? ((wx - s[0][0]) * dx + (wy - s[0][1]) * dy) / l2 : 0; u = Math.max(0, Math.min(1, u)); const d = Math.hypot(s[0][0] + u * dx - wx, s[0][1] + u * dy - wy); if (d < best) { best = d; cutId = ids[i]; } }); }); } }
     if (cutId !== hoveredCutId2D) { hoveredCutId2D = cutId; draw2D(); }
+    let foldId = -1; // [EDIT-MODE1]
+    if (editMode2D) { const xf2: any = xform2D; if (xf2 && pieces2D) { const wx2 = (mx - xf2.ox - xf2.pad) / xf2.totalScale + xf2.minX; const wy2 = (my - xf2.oy - xf2.pad) / xf2.totalScale + xf2.minY; let best2 = 6 / xf2.totalScale; (pieces2D || []).forEach((p: any) => { [[p.fold_edge_ids, p.fold_lines], [p.flat_edge_ids, p.flat_lines]].forEach(([ids0, ln0]: any) => { const ids: any = ids0 || []; (ln0 || []).forEach((s: any, i: number) => { if (ids[i] === undefined) return; const dx = s[1][0] - s[0][0], dy = s[1][1] - s[0][1]; const l2 = dx * dx + dy * dy; let u = l2 > 0 ? ((wx2 - s[0][0]) * dx + (wy2 - s[0][1]) * dy) / l2 : 0; u = Math.max(0, Math.min(1, u)); const d = Math.hypot(s[0][0] + u * dx - wx2, s[0][1] + u * dy - wy2); if (d < best2) { best2 = d; foldId = ids[i]; } }); }); }); } }
+    if (foldId !== hoveredFoldId2D) { hoveredFoldId2D = foldId; draw2D(); }
     if (hit !== hoveredFace2D) { hoveredFace2D = hit; hoveredFaceSync.value = hit; canvas.style.cursor = hit >= 0 ? 'pointer' : 'grab'; draw2D(); }
   });
   window.addEventListener('keydown', (e) => { if (e.key === 'Tab' && document.activeElement?.tagName !== 'INPUT') { e.preventDefault(); drawerOpen.value = !drawerOpen.value; } });
+  window.addEventListener('keydown', (e: any) => { const tg = document.activeElement?.tagName; if (tg === 'INPUT' || tg === 'TEXTAREA') return; const k = String(e.key || ''); const toggle = (k === 'e' || k === 'E' || k === '\u0443' || k === '\u0423'); if (!toggle && !(k === 'Escape' && editMode2D)) return; editMode2D = toggle ? !editMode2D : false; hoveredFace2D = -1; hoveredFaceSync.value = -1; hoveredCutId2D = -1; hoveredFoldId2D = -1; canvas.style.cursor = editMode2D ? 'crosshair' : 'grab'; draw2D(); }); // [EDIT-MODE1] E - переключатель просмотр/редактирование
 
   draw2D();
 });

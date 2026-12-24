@@ -26,6 +26,12 @@ pub struct PapercraftPiece {
     pub cut_lines: Vec<[[f64; 2]; 2]>,
     #[serde(default)]
     pub cut_edge_ids: Vec<usize>,
+    #[serde(default)]
+    pub fold_edge_ids: Vec<usize>,
+    #[serde(default)]
+    pub flat_lines: Vec<[[f64; 2]; 2]>,
+    #[serde(default)]
+    pub flat_edge_ids: Vec<usize>, // [FLAT1]
     // [82-A] принадлежность части модели
     #[serde(default)]
     pub part_id: u32,
@@ -43,6 +49,17 @@ pub struct ModelPart {
     pub face_count: usize,
 }
 
+/// [SEAM-FLAGS1] Ручные правки швов: ключ ребра = (min_vertex, max_vertex) исходного меша.
+/// force_cut - ребро всегда рез; never_cut - ребро всегда сгиб (вес максимален).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SeamFlags {
+    pub force_cut: HashSet<(usize, usize)>,
+    pub never_cut: HashSet<(usize, usize)>,
+    #[serde(default)]
+    pub force_cut_ids: HashSet<usize>,
+    #[serde(default)]
+    pub never_cut_ids: HashSet<usize>,
+}
 /// [82-A] Настройки разбиения на части.
 /// mode: "off" (как раньше, одной частью) | "materials" (по usemtl из OBJ)
 /// | "auto" (рез по вогнутым складкам) | "manual" (ручные списки граней, задел).
@@ -53,13 +70,21 @@ pub struct PartsConfig {
     pub concave_deg: f64,
     /// Ручные части: списки индексов граней
     pub manual: Vec<Vec<u32>>,
+    #[serde(default)]
+    pub seam: SeamFlags,
 }
 
 impl PartsConfig {
     /// Разбор config.parts из JSON; отсутствует/битое -> режим "off".
     pub fn from_json(v: Option<&serde_json::Value>) -> PartsConfig {
-        let mut cfg = PartsConfig { mode: "off".to_string(), concave_deg: 30.0, manual: Vec::new() };
+        let mut cfg = PartsConfig { mode: "off".to_string(), concave_deg: 30.0, manual: Vec::new(), seam: SeamFlags::default() };
         let obj = match v { Some(x) => x, None => return cfg };
+        let parse_pairs = |name: &str| -> HashSet<(usize, usize)> { let mut s: HashSet<(usize, usize)> = HashSet::new(); if let Some(arr) = obj.get(name).and_then(|x| x.as_array()) { for p in arr { if let Some(pa) = p.as_array() { if pa.len() == 2 { if let (Some(a), Some(b)) = (pa[0].as_u64(), pa[1].as_u64()) { let (a, b) = (a as usize, b as usize); s.insert(if a < b { (a, b) } else { (b, a) }); } } } } } s }; // [SEAM-FLAGS1]
+        cfg.seam.force_cut = parse_pairs("force_cut");
+        cfg.seam.never_cut = parse_pairs("never_cut");
+        let parse_ids = |name: &str| -> HashSet<usize> { obj.get(name).and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as usize)).collect()).unwrap_or_default() }; // [SEAM-IDS1]
+        cfg.seam.force_cut_ids = parse_ids("force_cut_ids");
+        cfg.seam.never_cut_ids = parse_ids("never_cut_ids");
         if let Some(m) = obj.get("mode").and_then(|x| x.as_str()) {
             if m == "materials" || m == "auto" || m == "manual" || m == "off" {
                 cfg.mode = m.to_string();
@@ -266,6 +291,11 @@ impl Uf {
 
 /// Точка входа papercraft-развёртки (контракт src-tauri\src\commands.rs ~L949).
 pub fn unfold_with_papercraft(mesh: &Mesh) -> Result<PapercraftUnfoldResult, String> {
+    unfold_with_papercraft_flags(mesh, &SeamFlags::default())
+}
+
+/// [SEAM-FLAGS1] Развёртка с ручными флагами швов.
+pub fn unfold_with_papercraft_flags(mesh: &Mesh, seam: &SeamFlags) -> Result<PapercraftUnfoldResult, String> {
     if mesh.vertices.is_empty() || mesh.faces.is_empty() {
         return Err("[MEM48-D] пустой меш: нет вершин или граней".to_string());
     }
@@ -286,7 +316,10 @@ pub fn unfold_with_papercraft(mesh: &Mesh) -> Result<PapercraftUnfoldResult, Str
             let key = if a < b { (a, b) } else { (b, a) };
             if let Some(&fj) = edge_face.get(&key) {
                 if edge_dihedral_deg(mesh, fi, fj) < FLAT_DEG { flat_edge.insert(key); }
-                let w = dual_edge_weight(mesh, fi, fj, key.0, key.1);
+                let eid_sf = key.0 * mesh.vertices.len() + key.1; // [SEAM-IDS1]
+                // [SEAM-CUT2] force_cut теперь обрабатывается после Kruskal
+                let mut w = dual_edge_weight(mesh, fi, fj, key.0, key.1);
+                if seam.never_cut.contains(&key) || seam.never_cut_ids.contains(&eid_sf) { w = 1.0e9; }
                 dual.push(ForestEdge { weight: w, f1: fj, f2: fi, va: key.0, vb: key.1, in_tree: false });
             } else {
                 edge_face.insert(key, fi);
@@ -300,8 +333,35 @@ pub fn unfold_with_papercraft(mesh: &Mesh) -> Result<PapercraftUnfoldResult, Str
     for e in dual.iter_mut() {
         if uf.union(e.f1, e.f2) { e.in_tree = true; }
     }
+    split_oversized_islands(mesh, &mut dual); // [FORCECUT-ORDER]
+    let t0_dbg = dual.iter().filter(|e| e.in_tree).count();
+    // [FORCECUT-DBG]
+    {
+        let nv_dbg = mesh.vertices.len();
+        let (mut th, mut nh) = (0usize, 0usize);
+        for e in dual.iter() {
+            let k = if e.va < e.vb { (e.va, e.vb) } else { (e.vb, e.va) };
+            let id = k.0 * nv_dbg + k.1;
+            if seam.force_cut.contains(&k) || seam.force_cut_ids.contains(&id) {
+                if e.in_tree { th += 1; } else { nh += 1; }
+            }
+        }
+        let mut s_ids: Vec<usize> = seam.force_cut_ids.iter().cloned().collect();
+        s_ids.sort();
+        eprintln!("[FORCECUT-DBG] nv={} force_ids={:?} force_pairs={} совпало_в_дереве={} совпало_вне_дерева={}", nv_dbg, s_ids, seam.force_cut.len(), th, nh);
+    }
+        // [SEAM-CUT2] принудительные резы убираем из готового дерева: деталь делится по ребру, замены не ищутся
+    for e in dual.iter_mut() {
+        if !e.in_tree { continue; }
+        let key = if e.va < e.vb { (e.va, e.vb) } else { (e.vb, e.va) };
+        let eid_fc = key.0 * mesh.vertices.len() + key.1;
+        if seam.force_cut.contains(&key) || seam.force_cut_ids.contains(&eid_fc) { e.in_tree = false; }
+    }
     // [SMART-CUT] крупные острова делим на печатабельные куски
-    split_oversized_islands(mesh, &mut dual);
+    let t1_dbg = dual.iter().filter(|e| e.in_tree).count();
+    // [FORCECUT-ORDER] split выполнен до принудительных резов
+    let t2_dbg = dual.iter().filter(|e| e.in_tree).count();
+    if !seam.force_cut_ids.is_empty() { eprintln!("[FORCECUT-DBG2] рёбер в дереве: до_реза={} после_реза={} после_split={} граней={}", t0_dbg, t1_dbg, t2_dbg, mesh.faces.len()); }
     uf = Uf::new(mesh.faces.len());
     for e in dual.iter() {
         if e.in_tree { uf.union(e.f1, e.f2); }
@@ -759,8 +819,9 @@ fn unfold_island(
     };
 
     // 4c. Сгибы = рёбра дерева внутри острова, КРОМЕ плоских (SoftHidden в craft.rs).
-    let mut fold_lines: Vec<[[f64; 2]; 2]> = Vec::new();
+    let mut fold_lines: Vec<[[f64; 2]; 2]> = Vec::new(); let mut fold_edge_ids: Vec<usize> = Vec::new();
     let mut fold_seen: HashSet<(usize, usize)> = HashSet::new();
+    let mut flat_lines: Vec<[[f64; 2]; 2]> = Vec::new(); let mut flat_edge_ids: Vec<usize> = Vec::new(); let mut flat_seen: HashSet<(usize, usize)> = HashSet::new(); // [FLAT1]
     for &fi in island_faces {
         if !face2d.contains_key(&fi) { continue; } // [SEAM-FIX2] skip unplaced faces
         let f = &mesh.faces[fi];
@@ -768,8 +829,9 @@ fn unfold_island(
             let a = f.vertices[k];
             let b = f.vertices[(k + 1) % 3];
             let key = if a < b { (a, b) } else { (b, a) };
+            if tree_edge_set.contains(&key) && flat_edge.contains(&key) && flat_seen.insert(key) { flat_lines.push([face_pos(fi, a), face_pos(fi, b)]); flat_edge_ids.push(key.0 * mesh.vertices.len() + key.1); } // [FLAT1]
             if tree_edge_set.contains(&key) && !flat_edge.contains(&key) && fold_seen.insert(key) {
-                fold_lines.push([face_pos(fi, a), face_pos(fi, b)]);
+                fold_lines.push([face_pos(fi, a), face_pos(fi, b)]); fold_edge_ids.push(key.0 * mesh.vertices.len() + key.1);
             }
         }
     }
@@ -989,7 +1051,7 @@ fn unfold_island(
     let face_ids: Vec<u32> = island_faces.iter()
         .filter(|&f| face2d.contains_key(f)) // [SEAM-FIX3] placed faces only
         .map(|&f| f as u32).collect();
-    let piece = PapercraftPiece { id: piece_id, face_ids, outline_2d, fold_lines, cut_lines, cut_edge_ids, part_id: 0, part: String::new() }; // [82-A] part заполнит unfold_with_papercraft_parts
+    let piece = PapercraftPiece { id: piece_id, face_ids, outline_2d, fold_lines, cut_lines, cut_edge_ids, fold_edge_ids, flat_lines, flat_edge_ids, part_id: 0, part: String::new() }; // [82-A] part заполнит unfold_with_papercraft_parts
     (piece, tabs, face2d)
 }
 
@@ -1187,7 +1249,7 @@ pub fn unfold_with_papercraft_parts(mesh: &Mesh, cfg: &PartsConfig) -> Result<Pa
             sub.add_face(mesh.faces[fi].clone());
             orig_of_sub.push(fi);
         }
-        let res = unfold_with_papercraft(&sub)?;
+        let res = unfold_with_papercraft_flags(&sub, &cfg.seam)?;
         total_folds += res.metrics.total_folds;
         total_tabs += res.metrics.total_tabs;
         let off = verts_2d.len() as u32;
@@ -1296,7 +1358,7 @@ mod tests {
     #[test]
     fn test_papercraft_parts_off_matches_plain() {
         let mesh = unit_cube();
-        let cfg = PartsConfig { mode: "off".to_string(), concave_deg: 30.0, manual: Vec::new() };
+        let cfg = PartsConfig { mode: "off".to_string(), concave_deg: 30.0, manual: Vec::new(), seam: SeamFlags::default() };
         let r = unfold_with_papercraft_parts(&mesh, &cfg).unwrap();
         assert_eq!(r.parts.len(), 1);
         assert_eq!(r.parts[0].name, "Модель");
@@ -1312,7 +1374,7 @@ mod tests {
             f.material_id = Some(if i < 2 { 0 } else { 1 });
         }
         mesh.metadata.material_names = vec!["Mat0".to_string(), "Mat1".to_string()];
-        let cfg = PartsConfig { mode: "materials".to_string(), concave_deg: 30.0, manual: Vec::new() };
+        let cfg = PartsConfig { mode: "materials".to_string(), concave_deg: 30.0, manual: Vec::new(), seam: SeamFlags::default() };
         let r = unfold_with_papercraft_parts(&mesh, &cfg).unwrap();
         assert_eq!(r.parts.len(), 2);
         assert_eq!(r.parts[0].name, "Mat0");
