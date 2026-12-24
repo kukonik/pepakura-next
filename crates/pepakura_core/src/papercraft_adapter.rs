@@ -205,7 +205,82 @@ const FLAT_DEG: f64 = 10.0;
 const MAX_PIECE_FACES: usize = 400;
 const MIN_PIECE_FACES: usize = 40;
 
-fn split_oversized_islands(mesh: &Mesh, dual: &mut [ForestEdge]) {
+fn split_oversized_islands(mesh: &Mesh, dual: &mut [ForestEdge]) { // [PERF-SPLIT1] размеры поддеревьев за один обход вместо BFS на каждое ребро
+    let nf = mesh.faces.len();
+    if nf == 0 { return; }
+    let mut cuts55 = 0usize;
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); nf];
+    let mut parent_edge: Vec<usize> = vec![usize::MAX; nf];
+    let mut parent_node: Vec<usize> = vec![usize::MAX; nf];
+    let mut sub: Vec<usize> = vec![0; nf];
+    let mut seen: Vec<bool> = vec![false; nf];
+    for _round in 0..nf {
+        let mut uf = Uf::new(nf);
+        for e in dual.iter() { if e.in_tree { uf.union(e.f1, e.f2); } }
+        let mut comp_size: HashMap<usize, usize> = HashMap::new();
+        for fi in 0..nf { *comp_size.entry(uf.find(fi)).or_insert(0) += 1; }
+        let mut big_root = usize::MAX;
+        let mut big_len = MAX_PIECE_FACES;
+        for (r, s) in comp_size.iter() {
+            if *s > big_len { big_len = *s; big_root = *r; }
+        }
+        if big_root == usize::MAX { return; }
+        let mut tedges: Vec<(usize, usize, usize)> = Vec::new();
+        for (idx, e) in dual.iter().enumerate() {
+            if e.in_tree && uf.find(e.f1) == big_root { tedges.push((idx, e.f1, e.f2)); }
+        }
+        if tedges.is_empty() { return; }
+        for v in adj.iter_mut() { v.clear(); }
+        for &(idx, a, b) in tedges.iter() {
+            adj[a].push((idx, b));
+            adj[b].push((idx, a));
+            seen[a] = false; seen[b] = false;
+        }
+        let root = tedges[0].1;
+        let mut order: Vec<usize> = Vec::with_capacity(big_len);
+        seen[root] = true;
+        parent_edge[root] = usize::MAX;
+        parent_node[root] = usize::MAX;
+        order.push(root);
+        let mut head = 0usize;
+        while head < order.len() {
+            let cur = order[head];
+            head += 1;
+            for &(eidx, nb) in adj[cur].iter() {
+                if !seen[nb] {
+                    seen[nb] = true;
+                    parent_edge[nb] = eidx;
+                    parent_node[nb] = cur;
+                    order.push(nb);
+                }
+            }
+        }
+        for &v in order.iter() { sub[v] = 1; }
+        for &v in order.iter().rev() {
+            let p = parent_node[v];
+            if p != usize::MAX { sub[p] += sub[v]; }
+        }
+        let total = order.len();
+        let mut best: Option<(f64, usize)> = None;
+        for &(idx, f1, f2) in tedges.iter() {
+            let child = if parent_edge[f1] == idx { f1 } else { f2 };
+            let s1 = sub[child];
+            let s2 = total - s1;
+            if s1 >= MIN_PIECE_FACES && s2 >= MIN_PIECE_FACES {
+                let w = dual[idx].weight;
+                if best.map_or(true, |(bw, _)| w < bw) { best = Some((w, idx)); }
+            }
+        }
+        match best {
+            Some((_w, idx)) => { dual[idx].in_tree = false; cuts55 += 1; }
+            None => { println!("[SPD-3] split: разрезов {}, граней {}", cuts55, nf); return; }
+        }
+    }
+    println!("[SPD-3] split: разрезов {}, граней {}", cuts55, nf);
+}
+
+#[allow(dead_code)]
+fn split_oversized_islands_old(mesh: &Mesh, dual: &mut [ForestEdge]) {
     let nf = mesh.faces.len();
     if nf == 0 { return; }
     let mut cuts55 = 0usize;
@@ -331,9 +406,10 @@ pub fn unfold_with_papercraft_flags(mesh: &Mesh, seam: &SeamFlags) -> Result<Pap
     dual.sort_by(|x, y| y.weight.partial_cmp(&x.weight).unwrap_or(std::cmp::Ordering::Equal));
     let mut uf = Uf::new(mesh.faces.len());
     for e in dual.iter_mut() {
+        { let key_k = if e.va < e.vb { (e.va, e.vb) } else { (e.vb, e.va) }; let eid_k = key_k.0 * mesh.vertices.len() + key_k.1; if seam.force_cut.contains(&key_k) || seam.force_cut_ids.contains(&eid_k) { continue; } } // [FORCECUT-PRE1] рез исключаем ДО Kruskal: дерево идёт в обход
         if uf.union(e.f1, e.f2) { e.in_tree = true; }
     }
-    split_oversized_islands(mesh, &mut dual); // [FORCECUT-ORDER]
+    let t_split_prof = std::time::Instant::now(); split_oversized_islands(mesh, &mut dual); eprintln!("[PROF-RS] split_oversized: {} мс", t_split_prof.elapsed().as_millis()); // [FORCECUT-ORDER]
     let t0_dbg = dual.iter().filter(|e| e.in_tree).count();
     // [FORCECUT-DBG]
     {
@@ -397,7 +473,7 @@ pub fn unfold_with_papercraft_flags(mesh: &Mesh, seam: &SeamFlags) -> Result<Pap
     let mut placed: Vec<bool> = vec![false; mesh.faces.len()];
     let mut face_piece: Vec<u32> = vec![0; mesh.faces.len()];
     let mut island_idx: u32 = 0;
-    let debug = std::env::var("PEP_SEAM_DEBUG").as_deref() == Ok("1");
+    let debug = std::env::var("PEP_SEAM_DEBUG").as_deref() == Ok("1"); let t_loop_prof = std::time::Instant::now();
 
     loop {
         let pending: Vec<usize> = (0..mesh.faces.len()).filter(|&f| !placed[f]).collect();
@@ -480,7 +556,7 @@ pub fn unfold_with_papercraft_flags(mesh: &Mesh, seam: &SeamFlags) -> Result<Pap
         face_pieces[fi] = *pid;
     }
 
-    seam_audit_v1("plain", mesh.faces.len(), &pieces, &verts_2d, &faces_2d);
+    eprintln!("[PROF-RS] раскладка деталей (loop): {} мс", t_loop_prof.elapsed().as_millis()); let t_aud_prof = std::time::Instant::now(); seam_audit_v1("plain", mesh.faces.len(), &pieces, &verts_2d, &faces_2d); eprintln!("[PROF-RS] seam_audit: {} мс", t_aud_prof.elapsed().as_millis());
     let edge_pairs = build_edge_pairs(&pieces);
     Ok(PapercraftUnfoldResult { pieces, metrics, parts: Vec::new(), face_pieces, vertices_2d: verts_2d, faces_2d, edge_pairs, engine_used: "MST-Seam+61 (papercraft)".to_string() })
 }
@@ -773,7 +849,7 @@ fn unfold_island(
             let mut overlap_area: f64 = 0.0;
             let mut overlap_minarea: f64 = 0.0;
             for (&of, opos) in &face2d {
-                if triangles_overlap_2d(npos, *opos) {
+                if { let (amn_o, amx_o) = triangle_aabb_2d(npos); let (bmn_o, bmx_o) = triangle_aabb_2d(*opos); !(amx_o[0] <= bmn_o[0] || bmx_o[0] <= amn_o[0] || amx_o[1] <= bmn_o[1] || bmx_o[1] <= amn_o[1]) } && triangles_overlap_2d(npos, *opos) { // [PERF-AABB1]
                     // [SEAM-AREA] cut only on real intersection area, not on a touch/noise
                     let ar55 = triangles_intersection_area_2d(npos, *opos);
                     // [REL-THRESH] cut only on a real fold-back: overlap >= 25% of the smaller face area
@@ -1018,7 +1094,7 @@ fn unfold_island(
             let tolerance = 1e-14_f64.max(flap_area * 1e-8);
             let mut blocked = false;
 
-            for tri in face2d.values() {
+            for tri in face2d.values() { { let (tmn_f, tmx_f) = triangle_aabb_2d(*tri); let (a1_f, a2_f) = triangle_aabb_2d(flap_a); let (b1_f, b2_f) = triangle_aabb_2d(flap_b); let sep_f = |mn: [f64; 2], mx: [f64; 2]| mx[0] <= tmn_f[0] || tmx_f[0] <= mn[0] || mx[1] <= tmn_f[1] || tmx_f[1] <= mn[1]; if sep_f(a1_f, a2_f) && sep_f(b1_f, b2_f) { continue; } } // [PERF-AABB1]
                 let intersection =
                     triangles_intersection_area_2d(flap_a, *tri)
                     + triangles_intersection_area_2d(flap_b, *tri);

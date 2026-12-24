@@ -33,15 +33,21 @@
         <div style="width: 170px; height: 100%; padding: 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px;">
           <span style="font-size: 12px; font-weight: bold;">3D Модель</span>
           <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;"><input type="checkbox" v-model="showWireframe3D"> Сетка</label>
+          <button class="pepa-hud-btn" style="text-align: left;" :class="{ active: tool2DUi === 'cut' }" @click="setTool2D(tool2DUi === 'cut' ? 'view' : 'cut')" title="&#1056;&#1077;&#1079;&#1099; &#1088;&#1105;&#1073;&#1077;&#1088; (3D)">&#9986;&#65039; &#1056;&#1077;&#1079;&#1099;</button> <!-- [CUT3D-LEFT1] -->
+          <button class="pepa-hud-btn" style="text-align: left;" :disabled="busy3D || !(pendCut3D.length + pendJoin3D.length)" @click="applyCuts3D">&#9989; Применить резы ({{ pendCut3D.length + pendJoin3D.length }})</button>
+          <button class="pepa-hud-btn" style="text-align: left;" :disabled="!(pendCut3D.length + pendJoin3D.length)" @click="clearCuts3D">&#10006; Сбросить отметки</button>
+          <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;"><input type="checkbox" v-model="autoApply3D" @change="schedCuts3D"> Автоприменение (2,5 с)</label>
         </div>
       </div>
       <div style="flex: 1; display: flex; min-width: 0;">
         <div v-show="viewMode !== '2d'" :style="viewMode === 'split' ? 'flex: 1 1 50%; border-right: 1px solid #333;' : 'flex: 1 1 100%;'" style="min-width: 0; overflow: hidden; position: relative;">
           <div v-if="isDraggingObj3D" style="position: absolute; inset: 8px; z-index: 45; border: 2px dashed #38bdf8; border-radius: 10px; background: rgba(14,165,233,0.14); display: flex; align-items: center; justify-content: center; pointer-events: none; color: #e0f2fe; font-size: 14px; font-weight: 600;">Отпустите .obj файл для загрузки в 3D</div>
-          <ModelViewer3D :meshData="objData" :mtlData="mtlData" :textureMap="textureMap" :showWireframe="showWireframe3D" :hoveredFace="hoveredFaceSync" :selectedFaces="selectedPieceFaces3D" :facePieces="facePieces3D" :bgColor="themeMode === 'dark' ? '#1e1e1e' : '#e5e7eb'" @hover-face="onHoverFace3D" @click-face="onClickFace3D" />
+          <div v-if="busy3D" style="position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 50; padding: 4px 12px; border-radius: 6px; background: rgba(14,99,156,0.92); color: #fff; font-size: 12px; pointer-events: none;">&#9203; &#1055;&#1077;&#1088;&#1077;&#1089;&#1095;&#1105;&#1090;&#8230;</div>
+          <ModelViewer3D :pendingCuts="pendCut3D" :pendingJoins="pendJoin3D" :cutMode="tool2DUi === 'cut'" @edge-click="onEdge3D" :meshData="objData" :mtlData="mtlData" :textureMap="textureMap" :showWireframe="showWireframe3D" :hoveredFace="hoveredFaceSync" :selectedFaces="selectedPieceFaces3D" :facePieces="facePieces3D" :bgColor="themeMode === 'dark' ? '#1e1e1e' : '#e5e7eb'" @hover-face="onHoverFace3D" @click-face="onClickFace3D" />
         </div>
         <div v-show="viewMode !== '3d'" :style="viewMode === 'split' ? 'flex: 1 1 50%;' : 'flex: 1 1 100%;'" style="min-width: 0; overflow: hidden; display: flex; flex-direction: column; background: #ffffff;">
           <div style="flex: 1; position: relative;">
+            <div v-if="busy3D" style="position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 50; padding: 4px 12px; border-radius: 6px; background: rgba(14,99,156,0.92); color: #fff; font-size: 12px; pointer-events: none;">&#9203; &#1055;&#1077;&#1088;&#1077;&#1089;&#1095;&#1105;&#1090;&#8230;</div>
             <canvas ref="canvas2D" @wheel="handle2DWheel" style="width: 100%; height: 100%; display: block;"></canvas>
           </div>
         </div>
@@ -64,6 +70,9 @@
           <button class="pepa-hud-btn" style="text-align: left;" :class="{ active: tool2DUi === 'move' }" @click="setTool2D('move')">&#9995;&#65039; Перемещение</button>
           <button class="pepa-hud-btn" style="text-align: left;" :disabled="!undoCount2D" @click="undoSeamUi">&#8617;&#65039; Отменить действие</button>
           <button class="pepa-hud-btn" style="text-align: left;" :disabled="!hasSel2D" @click="rotateSel2D">&#128260; Повернуть 90&deg;</button>
+          <button class="pepa-hud-btn" style="text-align: left;" :disabled="busy3D || !(pendCut3D.length + pendJoin3D.length)" @click="applyCuts3D">&#9989; Применить резы ({{ pendCut3D.length + pendJoin3D.length }})</button>
+          <button class="pepa-hud-btn" style="text-align: left;" :disabled="!(pendCut3D.length + pendJoin3D.length)" @click="clearCuts3D">&#10006; Сбросить отметки</button>
+          <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;"><input type="checkbox" v-model="autoApply3D" @change="schedCuts3D"> Автоприменение (2,5 с)</label>
           <span style="font-size: 11px; color: #9ca3af; line-height: 1.35;">{{ toolHint2D }}</span>
         </div>
       </div>
@@ -286,6 +295,7 @@ const bottomOpen = ref(false); // [UI-BARS5] выдвижная нижняя п�
 const topOpen = ref(false); // [UI-BARS5] выдвижная верхняя панель
 const toggleLeftBar = () => { leftOpen.value = !leftOpen.value; setTimeout(() => window.dispatchEvent(new Event('resize')), 230); }; // [UI-BARS5]
 const toggleRightBar = () => { rightOpen.value = !rightOpen.value; setTimeout(() => window.dispatchEvent(new Event('resize')), 230); }; // [UI-BARS5]
+const busy3D = ref(false); const pendCut3D = ref<number[]>([]); const pendJoin3D = ref<number[]>([]); const autoApply3D = ref(false); const applyCuts3D = () => { window.dispatchEvent(new Event('pepa-apply3d')); }; const clearCuts3D = () => { pendCut3D.value = []; pendJoin3D.value = []; }; const schedCuts3D = () => { window.dispatchEvent(new Event('pepa-sched3d')); }; const onEdge3D = (eids: number[]) => { window.dispatchEvent(new CustomEvent('pepa-edge3d', { detail: { eids } })); }; // [CUT3D3]
 const toggleBottomBar = () => { bottomOpen.value = !bottomOpen.value; setTimeout(() => window.dispatchEvent(new Event('resize')), 230); }; // [UI-BARS5]
 const toggleTopBar = () => { topOpen.value = !topOpen.value; setTimeout(() => window.dispatchEvent(new Event('resize')), 230); }; // [UI-BARS5]
 const toggleTheme = () => { themeMode.value = themeMode.value === 'dark' ? 'light' : 'dark'; draw2D(); };
@@ -453,7 +463,7 @@ unfoldData.value = r;
       rustResult.value += '✅ Развёртка выполнена\nДвижок: ' + r.engine_used + '\nДеталей: ' + (r.pieces?.length || 0) + '\nЧасти: ' + (((r.parts || []).map(pp => pp.name + ' [' + pp.face_count + 'гр]').join(', ')) || '—') + '\nВершин 2D: ' + (r.vertices_2d?.length || 0) + '\nГраней: ' + (r.faces?.length || 0);
       vertices2D = r.vertices_2d || [];
         faces2D = r.faces_2d || [];
-        islandIds = r.face_pieces || []; facePieces3D.value = r.face_pieces || []; // [SEAM3D1]
+        console.log('[PROF] Rust+IPC (invoke вернулся): ' + Math.round(performance.now() - (window as any).__unfoldT055) + ' мс'); islandIds = r.face_pieces || []; facePieces3D.value = r.face_pieces || []; // [SEAM3D1]
         (r.vertices_2d || []).forEach((v: any) => { v[1] = -v[1]; }); // [TEX-M] ядро отдаёт y вверх (unfold_hinge n2=[-uy,ux]), рендер рисует y вниз — разворачиваем данные один раз при загрузке
         (r.pieces || []).forEach((p: any) => { (p.outline_2d || []).forEach((v: any) => { v[1] = -v[1]; }); (p.cut_lines || []).forEach((s: any) => { s[0][1] = -s[0][1]; s[1][1] = -s[1][1]; }); (p.fold_lines || []).forEach((s: any) => { s[0][1] = -s[0][1]; s[1][1] = -s[1][1]; }); (p.flat_lines || []).forEach((s: any) => { s[0][1] = -s[0][1]; s[1][1] = -s[1][1]; }); // [FLAT-FLIP1]
     }); // [TEX-M]
@@ -508,7 +518,7 @@ const selectPieceByFace = (fi: number) => {
   selectedPieceFaces3D.value = list;
   draw2D();
 };
-const onClickFace3D = (fi: number) => { selectPieceByFace(fi); };
+const onClickFace3D = (fi: number) => { if (tool2DUi.value === 'cut' && fi >= 0) return; selectPieceByFace(fi); }; // [CUT-SEL2]
 let xform2D: any = null; // [HOVER-2D1] актуальные параметры перевода экран <-> развёртка
 let is2DInteractive = false;
 
@@ -936,13 +946,13 @@ const layoutPieces78 = (pieces) => {
   };
   const bb9 = (p: any) => { let mnx = Infinity, mny = Infinity, mxx = -Infinity, mxy = -Infinity; const u = (x: any, y: any) => { if (x < mnx) mnx = x; if (x > mxx) mxx = x; if (y < mny) mny = y; if (y > mxy) mxy = y; }; (p.outline_2d || []).forEach((v: any) => u(v[0], v[1])); (p.cut_lines || []).forEach((s: any) => { u(s[0][0], s[0][1]); u(s[1][0], s[1][1]); }); (p.fold_lines || []).forEach((s: any) => { u(s[0][0], s[0][1]); u(s[1][0], s[1][1]); }); return isFinite(mnx) ? [mnx, mny, mxx, mxy] : [0, 0, 0, 0]; };
   const listP8: any = [];
-  const stk: any = (window as any).__stickyPrev; // [STICKY1]
+  console.log('[PROF] до STICKY1 (упаковка листов): ' + Math.round(performance.now() - (window as any).__unfoldT055) + ' мс'); const stk: any = (window as any).__stickyPrev; // [STICKY1]
   if ((window as any).__keepView2D && stk && stk.owner && islandIds && islandIds.length) {
     let okAll = true; const info: any[] = [];
     placeP9.forEach((pl: any) => { const b: any = boxes[pl.bi]; const pk = pieceKeyOf(b.p, pl.bi); if (pk === null) { okAll = false; return; } const votes: any = new Map(); let cnt = 0; for (let fi = 0; fi < islandIds.length; fi++) { if (islandIds[fi] !== pk) continue; cnt++; const r = stk.owner.get(fi); if (r !== undefined) votes.set(r, (votes.get(r) || 0) + 1); } let best = -1, bv = 0; votes.forEach((v: any, r: any) => { if (v > bv) { bv = v; best = r; } }); info.push({ pl, cnt, best }); });
     if (okAll) { const claimed: any = new Set(); const occ: any[] = []; const sorted: any[] = info.sort((a: any, b: any) => b.cnt - a.cnt); sorted.forEach((o: any) => { const rec = stk.recs[o.best]; if (!rec || claimed.has(o.best)) return; claimed.add(o.best); o.pl.rot = rec.rot; o.pl.abs = { x: rec.x, y: rec.y }; o.done = true; const bb0: any = boxes[o.pl.bi]; const ww0 = o.pl.rot ? bb0.h : bb0.w, hh0 = o.pl.rot ? bb0.w : bb0.h; occ.push({ x: rec.x, y: rec.y, w: Math.min(rec.w, ww0), h: Math.min(rec.h, hh0) }); }); sorted.forEach((o: any) => { if (o.done) return; const rec = stk.recs[o.best]; const b: any = boxes[o.pl.bi]; const w = o.pl.rot ? b.h : b.w, h = o.pl.rot ? b.w : b.h; const g = gapP8; const par: any = rec ? { x: rec.x, y: rec.y, w: rec.w, h: rec.h } : null; const srcs: any[] = par ? [par].concat(occ) : occ; const cands: any[] = []; srcs.forEach((r: any) => { cands.push({ x: r.x + r.w + g, y: r.y }, { x: r.x - w - g, y: r.y }, { x: r.x, y: r.y + r.h + g }, { x: r.x, y: r.y - h - g }); }); if (par) { const st = Math.max(Math.min(w, h) / 6, g); for (let k = 1; k <= 120; k++) { const rr = k * st; for (let an0 = 0; an0 < 16; an0++) { const an = an0 * Math.PI / 8; cands.push({ x: par.x + rr * Math.cos(an), y: par.y + rr * Math.sin(an) }); } } } const hit = (c: any) => occ.some((r: any) => c.x < r.x + r.w + g * 0.5 && c.x + w + g * 0.5 > r.x && c.y < r.y + r.h + g * 0.5 && c.y + h + g * 0.5 > r.y); const cx0 = par ? par.x + par.w / 2 : 0, cy0 = par ? par.y + par.h / 2 : 0; let bestC: any = null, bd = Infinity; const PWd = PAGEW8 + PGAP8, PHd = PAGEH8 + PGAP8; const pcol = Math.max(0, Math.floor(cx0 / PWd)), prow = Math.max(0, Math.floor(cy0 / PHd)); const fits = (c: any) => { if (c.x < pcol * PWd - 1e-9 || c.y < prow * PHd - 1e-9) return false; return c.x - pcol * PWd + w <= PAGEW8 + 1e-9 && c.y - prow * PHd + h <= PAGEH8 + 1e-9; }; cands.forEach((c: any) => { if (!fits(c) || hit(c)) return; const d = (c.x + w / 2 - cx0) * (c.x + w / 2 - cx0) + (c.y + h / 2 - cy0) * (c.y + h / 2 - cy0); if (d < bd) { bd = d; bestC = c; } }); if (!bestC) { bestC = par ? { x: par.x + par.w * 0.5, y: par.y + par.h * 0.5 } : { x: 0, y: 0 }; } o.pl.abs = { x: bestC.x, y: bestC.y }; occ.push({ x: bestC.x, y: bestC.y, w, h }); }); } // [FREESPOT1]
     console.log('[STICKY1] okAll=' + okAll + ' ' + JSON.stringify(info.map((o: any) => ({ cnt: o.cnt, best: o.best, abs: o.pl.abs, rot: o.pl.rot })))); // [STICKY-LOG1]
-    const prevXY: any = (window as any).__prevFaceXY; (window as any).__prevFaceXY = null; // [KEEP-POS1]
+    console.log('[PROF] до KEEP-POS1 (после STICKY1): ' + Math.round(performance.now() - (window as any).__unfoldT055) + ' мс'); const prevXY: any = (window as any).__prevFaceXY; (window as any).__prevFaceXY = null; // [KEEP-POS1]
     if (prevXY) {
       const fits: any[] = [];
       info.forEach((o: any) => {
@@ -1553,7 +1563,7 @@ onMounted(() => {
   resize2D();
   if (!(canvas as any).__fix40r) { (canvas as any).__fix40r = true; window.addEventListener('resize', resize2D); } // FIX41
 
-  const undoSeam = () => { if ((window as any).__seamBusy) return; const u: any = seamUndoStack.pop(); if (!u) return; if (u.t) { undoPiece2D(u); return; } if (u.f) seamForceCutIds.add(u.eid); else seamForceCutIds.delete(u.eid); if (u.n) seamNeverCutIds.add(u.eid); else seamNeverCutIds.delete(u.eid); console.log('[SEAM-UNDO1]', u.eid, 'force=', seamForceCutIds.size, 'never=', seamNeverCutIds.size, 'осталось', seamUndoStack.length); (window as any).__seamBusy = true; try { snapFaceXY2D(); } catch (e) { } (window as any).__frozenBase = (window as any).__lastBase || null; (window as any).__keepView2D = true; doUnfold().finally(() => { (window as any).__keepView2D = false; (window as any).__seamBusy = false; }); }; window.addEventListener('keydown', (e: any) => { const tg = document.activeElement?.tagName; if (tg === 'INPUT' || tg === 'TEXTAREA') return; if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z' || e.key === '\u044f' || e.key === '\u042f')) { e.preventDefault(); undoSeam(); } }); // [UNDO1]
+  const undoSeam = () => { if ((window as any).__seamBusy) return; const u: any = seamUndoStack.pop(); if (!u) return; if (u.t) { undoPiece2D(u); return; } const rs = (x: any) => { if (x.f) seamForceCutIds.add(x.eid); else seamForceCutIds.delete(x.eid); if (x.n) seamNeverCutIds.add(x.eid); else seamNeverCutIds.delete(x.eid); }; rs(u); if (u.g !== undefined) { while (seamUndoStack.length) { const top: any = seamUndoStack[seamUndoStack.length - 1]; if (top.t || top.g !== u.g) break; seamUndoStack.pop(); rs(top); } } console.log('[SEAM-UNDO1]', u.eid, 'force=', seamForceCutIds.size, 'never=', seamNeverCutIds.size, 'осталось', seamUndoStack.length); (window as any).__seamBusy = true; try { snapFaceXY2D(); } catch (e) { } (window as any).__frozenBase = (window as any).__lastBase || null; (window as any).__keepView2D = true; doUnfold().finally(() => { (window as any).__keepView2D = false; (window as any).__seamBusy = false; }); }; window.addEventListener('keydown', (e: any) => { const tg = document.activeElement?.tagName; if (tg === 'INPUT' || tg === 'TEXTAREA') return; if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z' || e.key === '\u044f' || e.key === '\u042f')) { e.preventDefault(); undoSeam(); } }); // [UNDO1]
 let moveMode2D = false; let selPiece2D: any = null; let pieceDrag2D: any = null; // [PANEL1]
 const pieceKeyFor2D = (p: any, i: number, ids: Set<any>): any => { if (ids.has(p.id)) return p.id; if (ids.has(p.part_id)) return p.part_id; if (ids.has(i)) return i; return null; }; // [PANEL1]
 const pieceAtFace2D = (fi: number): any => { if (fi < 0 || !islandIds || fi >= islandIds.length) return null; const pk = islandIds[fi]; const ids = new Set<any>(islandIds as any); const ps: any[] = (pieces2D as any) || []; for (let i = 0; i < ps.length; i++) { if (pieceKeyFor2D(ps[i], i, ids) === pk) return { p: ps[i], pk }; } return null; }; // [PANEL1]
@@ -1573,6 +1583,96 @@ window.addEventListener('mouseup', () => { const d: any = pieceDrag2D; if (!d) r
 canvas.addEventListener('contextmenu', (e: any) => { e.preventDefault(); if (!moveMode2D) return; const rect = canvas.getBoundingClientRect(); const hit = pieceAtFace2D(pickFace2D(e.clientX - rect.left, e.clientY - rect.top)); if (!hit) return; selPiece2D = hit; rotatePiece2D(hit.p, hit.pk); }); // [PANEL1]
 const syncUi2D = () => { if (editMode2D && moveMode2D) moveMode2D = false; if (selPiece2D && !((pieces2D as any[]) || []).includes(selPiece2D.p)) selPiece2D = null; const cur = editMode2D ? 'cut' : (moveMode2D ? 'move' : 'view'); tool2DUi.value = cur; undoCount2D.value = seamUndoStack.length; hasSel2D.value = !!selPiece2D; toolHint2D.value = cur === 'cut' ? 'Клик по сгибу или плоскому ребру разрезает деталь, клик по шву склеивает.' : (cur === 'move' ? 'Тяните деталь левой кнопкой, правый клик поворачивает на 90\u00B0.' : 'Клик выбирает деталь, перетаскивание двигает вид.'); }; // [PANEL2]
 uiActions2D.setTool = (t: string) => { editMode2D = t === 'cut'; moveMode2D = t === 'move'; hoveredFace2D = -1; hoveredFaceSync.value = -1; hoveredCutId2D = -1; hoveredFoldId2D = -1; canvas.style.cursor = moveMode2D ? 'move' : (editMode2D ? 'crosshair' : 'grab'); syncUi2D(); draw2D(); }; // [PANEL2]
+    // [CUT3D1] рез/склейка ребра, выбранного в 3D-виде
+        // [CUT3D3] очередь рёбер из 3D, индикатор пересчёта
+    const q3D: number[][] = []; let poll3D: any = null;
+    const setBusy3D = (v: boolean) => { busy3D.value = v; document.body.style.cursor = v ? 'progress' : ''; };
+    const apply3D = (batches: number[][]) => {
+      const cutNow = new Set<number>();
+      ((pieces2D as any[]) || []).forEach((p: any) => { (p.cut_edge_ids || []).forEach((x: number) => cutNow.add(x)); });
+      let n = 0;
+      batches.forEach((b: number[]) => {
+        const ids = Array.from(new Set(b)).filter((x: number) => typeof x === 'number' && x >= 0);
+        if (!ids.length) return;
+        const join = cutNow.has(ids[0]); const gid3D = (((window as any).__grp3D || 0) + 1); (window as any).__grp3D = gid3D;
+        ids.forEach((eid: number) => {
+          seamUndoStack.push({ g: gid3D, eid, f: seamForceCutIds.has(eid), n: seamNeverCutIds.has(eid) });
+          if (join) { seamNeverCutIds.add(eid); seamForceCutIds.delete(eid); cutNow.delete(eid); } else { seamForceCutIds.add(eid); seamNeverCutIds.delete(eid); cutNow.add(eid); }
+          n++;
+        });
+        console.log('[CUT3D3]', join ? 'join' : 'cut', ids.length, 'рёбер, первое', ids[0], 'force=', seamForceCutIds.size, 'never=', seamNeverCutIds.size);
+      });
+      if (!n) { if (!q3D.length) setBusy3D(false); return; }
+      try { syncUi2D(); } catch (e) { }
+      (window as any).__seamBusy = true; try { snapFaceXY2D(); } catch (e) { } (window as any).__frozenBase = (window as any).__lastBase || null; (window as any).__keepView2D = true;
+      doUnfold().finally(() => { (window as any).__keepView2D = false; (window as any).__seamBusy = false; if (q3D.length) flush3D(); else setBusy3D(false); });
+    };
+    const flush3D = () => {
+      if (!q3D.length) return;
+      if ((window as any).__seamBusy) { if (!poll3D) poll3D = setInterval(() => { if (!(window as any).__seamBusy) { clearInterval(poll3D); poll3D = null; flush3D(); } }, 120); return; }
+      apply3D(q3D.splice(0));
+    };
+        // [CUT3D4] накопление резов (pending) и применение кнопкой / автопаузой
+    let autoTimer3D: any = null; let poll4D: any = null;
+    const cutSetNow3D = () => { const st = new Set<number>(); ((pieces2D as any[]) || []).forEach((p: any) => { (p.cut_edge_ids || []).forEach((x: number) => st.add(x)); }); return st; };
+    const applyPending3D = () => {
+      if (autoTimer3D) { clearTimeout(autoTimer3D); autoTimer3D = null; }
+      if (!pendCut3D.value.length && !pendJoin3D.value.length) return;
+      if ((window as any).__seamBusy) { if (!poll4D) poll4D = setInterval(() => { if (!(window as any).__seamBusy) { clearInterval(poll4D); poll4D = null; applyPending3D(); } }, 150); return; }
+      const cuts: number[] = pendCut3D.value.slice(); const joins: number[] = pendJoin3D.value.slice();
+      pendCut3D.value = []; pendJoin3D.value = [];
+      const gid = (((window as any).__grp3D || 0) + 1); (window as any).__grp3D = gid;
+      cuts.forEach((eid: number) => { seamUndoStack.push({ g: gid, eid, f: seamForceCutIds.has(eid), n: seamNeverCutIds.has(eid) }); seamForceCutIds.add(eid); seamNeverCutIds.delete(eid); });
+      joins.forEach((eid: number) => { seamUndoStack.push({ g: gid, eid, f: seamForceCutIds.has(eid), n: seamNeverCutIds.has(eid) }); seamNeverCutIds.add(eid); seamForceCutIds.delete(eid); });
+      console.log('[CUT3D4] применено: резов', cuts.length, 'склеек', joins.length, 'force=', seamForceCutIds.size, 'never=', seamNeverCutIds.size);
+      setBusy3D(true);
+      try { syncUi2D(); } catch (e) { }
+      (window as any).__seamBusy = true; try { snapFaceXY2D(); } catch (e) { } (window as any).__frozenBase = (window as any).__lastBase || null; (window as any).__keepView2D = true;
+      doUnfold().finally(() => { (window as any).__keepView2D = false; (window as any).__seamBusy = false; setBusy3D(false); });
+    };
+    const scheduleAuto3D = () => {
+      if (autoTimer3D) { clearTimeout(autoTimer3D); autoTimer3D = null; }
+      if (autoApply3D.value && (pendCut3D.value.length || pendJoin3D.value.length)) autoTimer3D = setTimeout(() => { autoTimer3D = null; applyPending3D(); }, 2500);
+    };
+    window.addEventListener('pepa-apply3d', () => { applyPending3D(); });
+    window.addEventListener('pepa-sched3d', () => { scheduleAuto3D(); });
+    window.addEventListener('keydown', (e: any) => {
+      const tg = document.activeElement?.tagName; if (tg === 'INPUT' || tg === 'TEXTAREA') return;
+      if (tool2DUi.value === 'cut' && e.key === 'Enter') { e.preventDefault(); applyPending3D(); }
+    });
+    window.addEventListener('pepa-edge3d', (ev: any) => {
+      const ids0 = ev && ev.detail ? ev.detail.eids : null;
+      if (!Array.isArray(ids0) || !ids0.length) return;
+      const ids: number[] = Array.from(new Set<number>(ids0.filter((x: any) => typeof x === 'number' && x >= 0)));
+      if (!ids.length) return;
+      let pc: number[] = pendCut3D.value.slice(); let pj: number[] = pendJoin3D.value.slice();
+      if (pc.includes(ids[0]) || pj.includes(ids[0])) {
+        const del = new Set<number>(ids); pc = pc.filter((x: number) => !del.has(x)); pj = pj.filter((x: number) => !del.has(x));
+      } else {
+        const now = cutSetNow3D(); const join = now.has(ids[0]);
+        const use: number[] = ids.filter((x: number) => join ? now.has(x) : !now.has(x));
+        const us = new Set<number>(use);
+        if (join) { pc = pc.filter((x: number) => !us.has(x)); use.forEach((x: number) => { if (!pj.includes(x)) pj.push(x); }); }
+        else { pj = pj.filter((x: number) => !us.has(x)); use.forEach((x: number) => { if (!pc.includes(x)) pc.push(x); }); }
+      }
+      pendCut3D.value = pc; pendJoin3D.value = pj;
+      scheduleAuto3D();
+    });    window.addEventListener('pepa-edge3d-old2', (ev: any) => {
+      const ids = ev && ev.detail ? ev.detail.eids : null;
+      if (!Array.isArray(ids) || !ids.length) return;
+      q3D.push(ids); setBusy3D(true); flush3D();
+    });    window.addEventListener('pepa-edge3d-old', (ev: any) => {
+      const eid = ev && ev.detail ? ev.detail.eid : -1;
+      if (typeof eid !== 'number' || eid < 0) return;
+      if ((window as any).__seamBusy) return;
+      let isCut = false;
+      ((pieces2D as any[]) || []).forEach((p: any) => { if ((p.cut_edge_ids || []).includes(eid)) isCut = true; });
+      seamUndoStack.push({ eid, f: seamForceCutIds.has(eid), n: seamNeverCutIds.has(eid) });
+      if (isCut) { seamNeverCutIds.add(eid); seamForceCutIds.delete(eid); } else { seamForceCutIds.add(eid); seamNeverCutIds.delete(eid); }
+      console.log('[CUT3D1]', isCut ? 'join' : 'cut', eid, 'force=', seamForceCutIds.size, 'never=', seamNeverCutIds.size);
+      try { syncUi2D(); } catch (e) { }
+      (window as any).__seamBusy = true; try { snapFaceXY2D(); } catch (e) { } (window as any).__frozenBase = (window as any).__lastBase || null; (window as any).__keepView2D = true; doUnfold().finally(() => { (window as any).__keepView2D = false; (window as any).__seamBusy = false; });
+    });
 uiActions2D.undo = () => { undoSeam(); }; uiActions2D.draw = () => { draw2D(); }; // [PANEL2]
 uiActions2D.rotate = () => { if (selPiece2D) rotatePiece2D(selPiece2D.p, selPiece2D.pk); }; // [PANEL2]
 if (!(canvas as any).__ui2D) { (canvas as any).__ui2D = true; setInterval(syncUi2D, 300); syncUi2D(); } // [PANEL2]

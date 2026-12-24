@@ -19,6 +19,9 @@ interface Props {
   textureMappingMode?: 'strict' | 'heuristic';
   showWireframe?: boolean; // [WIRE-TOGGLE1]
   hoveredFace?: number; // [HOVER-SYNC1]
+  cutMode?: boolean; // [CUT3D1]
+  pendingCuts?: number[]; // [CUT3D4]
+  pendingJoins?: number[]; // [CUT3D4]
   bgColor?: string; // [THEME-3D1]
   selectedFaces?: number[]; // [SEL-PIECE1]
   facePieces?: number[]; // [SEAM3D1]
@@ -35,7 +38,7 @@ const props = withDefaults(defineProps<Props>(), {
   selectedFaces: () => [],
   facePieces: () => []
 });
-const emit = defineEmits<{ (e: 'hover-face', fi: number): void; (e: 'click-face', fi: number): void }>(); // [HOVER-SYNC1] [SEL-PIECE1]
+const emit = defineEmits<{ (e: 'hover-face', fi: number): void; (e: 'click-face', fi: number): void; (e: 'edge-click', eids: number[]): void }>(); // [HOVER-SYNC1] [SEL-PIECE1]
 
 const containerRef = ref<HTMLDivElement | null>(null);
 
@@ -53,6 +56,7 @@ let downPos3D = { x: 0, y: 0 }; // [SEL-PIECE1]
 let pickMeshes: THREE.Mesh[] = [];
 let faceMap3D: Array<{ mesh: THREE.Mesh; a: number; b: number; c: number } | null> = []; // [HOVER-SYNC1]
 const hoverRay = new THREE.Raycaster();
+let adj3D: Map<number, Set<number>> | null = null; let nv3D = 0; let objVerts3D: number[][] = []; let faceVerts3D: number[][] = []; // [CUT3D1]
 const hoverPointer = new THREE.Vector2();
 
 function showHoverTri3D(mesh: THREE.Mesh, a: number, b: number, c: number) {
@@ -182,6 +186,114 @@ const init = () => {
   scene.add(selPieceMesh3D);
 
   renderer.domElement.addEventListener('pointermove', moveHover3D);
+  // [CUT3D1] режим резов в 3D: подсветка ближайшего ребра и клик по нему
+  const cutRay3D = new THREE.Raycaster(); const cutPtr3D = new THREE.Vector2(); let edgeHoverLine3D: any = null; let cutDown3D: any = null; let cutEid3D = -1;
+  const hideEdge3D = () => { if (edgeHoverLine3D) edgeHoverLine3D.visible = false; cutEid3D = -1; };
+  const pickEdge3D = (ev: PointerEvent) => {
+    if (!currentModel || !faceVerts3D.length) return null;
+    const rect = renderer.domElement.getBoundingClientRect();
+    cutPtr3D.set(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1);
+    cutRay3D.setFromCamera(cutPtr3D, camera);
+    const hit: any = cutRay3D.intersectObjects(pickMeshes, false)[0];
+    if (!hit || hit.faceIndex === undefined || hit.faceIndex < 0) return null;
+    const lut = (hit.object.userData as any).triToFi as number[] | undefined;
+    const fi = lut ? (lut[hit.faceIndex] ?? -1) : -1;
+    const rec: any = fi >= 0 ? faceMap3D[fi] : null; const fv = fi >= 0 ? faceVerts3D[fi] : null;
+    if (!rec || !fv) return null;
+    const pos: any = rec.mesh.geometry.getAttribute('position');
+    const gis: number[] = [rec.a, rec.b, rec.c];
+    const ov: number[] = gis.map((gi: number) => {
+      let best = -1, bd = Infinity;
+      for (const vi of fv) { const v = objVerts3D[vi]; if (!v) continue; const d = (v[0] - pos.getX(gi)) ** 2 + (v[1] - pos.getY(gi)) ** 2 + (v[2] - pos.getZ(gi)) ** 2; if (d < bd) { bd = d; best = vi; } }
+      return best;
+    });
+    const wp: THREE.Vector3[] = gis.map((gi: number) => new THREE.Vector3().fromBufferAttribute(pos, gi).applyMatrix4(rec.mesh.matrixWorld));
+    let bi = -1, bdist = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const a = wp[i], b = wp[(i + 1) % 3]; const ab = new THREE.Vector3().subVectors(b, a);
+      const t = Math.max(0, Math.min(1, new THREE.Vector3().subVectors(hit.point, a).dot(ab) / Math.max(ab.lengthSq(), 1e-18)));
+      const d = a.clone().addScaledVector(ab, t).distanceTo(hit.point);
+      if (d < bdist) { bdist = d; bi = i; }
+    }
+    const va = ov[bi], vb = ov[(bi + 1) % 3];
+    if (va < 0 || vb < 0 || va === vb) return null;
+    return { eid: Math.min(va, vb) * nv3D + Math.max(va, vb), a: wp[bi], b: wp[(bi + 1) % 3], va, vb };
+  };
+    // [CUT3D3] цепочка рёбер (двойной клик) и отложенный одиночный клик
+  let clickTimer3D: any = null; let clickEid3D = -1; const CHAIN_COS = 0.8;
+  const buildAdj3D = () => {
+    if (adj3D) return adj3D;
+    const mp = new Map<number, Set<number>>();
+    const add = (x: number, y: number) => { let s = mp.get(x); if (!s) { s = new Set<number>(); mp.set(x, s); } s.add(y); };
+    for (const fv of faceVerts3D) { if (!fv) continue; for (let i = 0; i < 3; i++) { const a = fv[i], b = fv[(i + 1) % 3]; add(a, b); add(b, a); } }
+    adj3D = mp; return mp;
+  };
+  const chain3D = (va: number, vb: number): number[] => {
+    const adj = buildAdj3D();
+    const dir = (a: number, b: number) => { const p = objVerts3D[a], q = objVerts3D[b]; const d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]]; const l = Math.hypot(d[0], d[1], d[2]) || 1; return [d[0] / l, d[1] / l, d[2] / l]; };
+    const eidOf = (a: number, b: number) => Math.min(a, b) * nv3D + Math.max(a, b);
+    const first = eidOf(va, vb); const seen = new Set<number>([first]); const res: number[] = [first];
+    const walk = (from: number, to: number) => {
+      let a = from, b = to;
+      for (let n = 0; n < 400; n++) {
+        const d0 = dir(a, b); let best = -1, bc = CHAIN_COS; const nb = adj.get(b); if (!nb) break;
+        nb.forEach((w: number) => { if (w === a) return; const e = eidOf(b, w); if (seen.has(e)) return; const d1 = dir(b, w); const c = d0[0] * d1[0] + d0[1] * d1[1] + d0[2] * d1[2]; if (c > bc) { bc = c; best = w; } });
+        if (best < 0) break;
+        const e2 = eidOf(b, best); seen.add(e2); res.push(e2); a = b; b = best;
+      }
+    };
+    walk(va, vb); walk(vb, va);
+    return res;
+  };  const showEdge3D = (a: THREE.Vector3, b: THREE.Vector3, eid: number) => {
+    const g = new LineSegmentsGeometry(); g.setPositions([a.x, a.y, a.z, b.x, b.y, b.z]);
+    if (!edgeHoverLine3D) {
+      const lm = new LineMaterial({ color: 0xff00ff, linewidth: 5 }); lm.depthTest = false;
+      const sz = renderer.getSize(new THREE.Vector2()); lm.resolution.set(sz.x, sz.y);
+      edgeHoverLine3D = new LineSegments2(g, lm); edgeHoverLine3D.renderOrder = 30; scene.add(edgeHoverLine3D);
+    } else { edgeHoverLine3D.geometry.dispose(); edgeHoverLine3D.geometry = g; }
+    edgeHoverLine3D.visible = true; cutEid3D = eid;
+  };
+  renderer.domElement.addEventListener('pointermove', (ev: PointerEvent) => {
+    if (!props.cutMode) { if (edgeHoverLine3D && edgeHoverLine3D.visible) hideEdge3D(); return; }
+    if (ev.buttons !== 0) { hideEdge3D(); return; }
+    const r = pickEdge3D(ev); if (!r) { hideEdge3D(); return; }
+    if (r.eid !== cutEid3D) showEdge3D(r.a, r.b, r.eid);
+  });
+  renderer.domElement.addEventListener('pointerdown', (ev: PointerEvent) => { if (ev.button === 0) cutDown3D = { x: ev.clientX, y: ev.clientY }; });
+  renderer.domElement.addEventListener('pointerup', (ev: PointerEvent) => {
+    if (!props.cutMode || ev.button !== 0 || !cutDown3D) return;
+    const moved = Math.hypot(ev.clientX - cutDown3D.x, ev.clientY - cutDown3D.y); cutDown3D = null;
+    if (moved > 4) return;
+    const r = pickEdge3D(ev); if (!r) return;
+    console.log('[CUT3D1] eid', r.eid, 'nv', nv3D);
+    hideEdge3D();
+    if (clickTimer3D) { clearTimeout(clickTimer3D); clickTimer3D = null; if (clickEid3D === r.eid) { const ch = chain3D(r.va, r.vb); console.log('[CUT3D3] цепочка из ' + ch.length + ' рёбер'); emit('edge-click', ch); return; } emit('edge-click', [clickEid3D]); }
+    clickEid3D = r.eid; const one = r.eid; clickTimer3D = setTimeout(() => { clickTimer3D = null; emit('edge-click', [one]); }, 260);
+  });
+  watch(() => props.cutMode, (v) => { if (!v) hideEdge3D(); else emit('click-face', -1); }); // [CUT-SEL2]
+  // [CUT3D4] накопленные (ещё не применённые) резы и склейки
+  let pendLineCut3D: any = null; let pendLineJoin3D: any = null;
+  const buildPending3D = () => {
+    const mk = (old: any, ids: number[] | undefined, color: number) => {
+      if (old) { scene.remove(old); old.geometry.dispose(); old.material.dispose(); }
+      if (!ids || !ids.length || !nv3D) return null;
+      const rec0: any = faceMap3D.find((r: any) => !!r); if (!rec0) return null;
+      scene.updateMatrixWorld(true);
+      const mw = rec0.mesh.matrixWorld; const arr: number[] = []; const va = new THREE.Vector3(); const vb = new THREE.Vector3();
+      ids.forEach((eid: number) => {
+        const a = Math.floor(eid / nv3D), b = eid % nv3D; const pa = objVerts3D[a], pb = objVerts3D[b]; if (!pa || !pb) return;
+        va.set(pa[0], pa[1], pa[2]).applyMatrix4(mw); vb.set(pb[0], pb[1], pb[2]).applyMatrix4(mw);
+        arr.push(va.x, va.y, va.z, vb.x, vb.y, vb.z);
+      });
+      if (!arr.length) return null;
+      const g = new LineSegmentsGeometry(); g.setPositions(arr);
+      const lm = new LineMaterial({ color, linewidth: 5 }); const sz = renderer.getSize(new THREE.Vector2()); lm.resolution.set(sz.x, sz.y);
+      const ls = new LineSegments2(g, lm); ls.renderOrder = 25; scene.add(ls); return ls;
+    };
+    pendLineCut3D = mk(pendLineCut3D, props.pendingCuts, 0xff00ff);
+    pendLineJoin3D = mk(pendLineJoin3D, props.pendingJoins, 0x22c55e);
+  };
+  watch(() => [props.pendingCuts, props.pendingJoins], buildPending3D, { deep: true });
   renderer.domElement.addEventListener('pointerleave', clearHover3D);
   const onPointerDown3D = (e: PointerEvent) => { if (e.button === 0) downPos3D = { x: e.clientX, y: e.clientY }; clearHover3D(); };
   const onPointerUp3D = (e: PointerEvent) => {
@@ -421,7 +533,7 @@ const loadModel = async (objText: string, mtlText: string | null, texMap: Record
 
   addWire3D(parsedObj);
   // [HOVER-SYNC1] точное сопоставление треугольников OBJ <-> Three.js (поиск по соседним ячейкам + d2)
-  faceMap3D = [];
+  faceMap3D = []; faceVerts3D = []; objVerts3D = []; nv3D = 0; adj3D = null;
   if (objText) {
     const vs: number[][] = [];
     const objTris: Array<{ cx: number; cy: number; cz: number; used: boolean }> = [];
@@ -446,11 +558,11 @@ const loadModel = async (objText: string, mtlText: string | null, texMap: Record
           } else {
             objTris.push({ cx: 1e9, cy: 1e9, cz: 1e9, used: true });
           }
-          faceMap3D.push(null);
+          faceMap3D.push(null); faceVerts3D[fi] = [idx[0], idx[k], idx[k + 1]];
         }
       }
     }
-    let matched = 0;
+    objVerts3D = vs; nv3D = vs.length; let matched = 0;
     for (const pm of pickMeshes) {
       const pos = pm.geometry.getAttribute('position');
       if (!pos) continue;
