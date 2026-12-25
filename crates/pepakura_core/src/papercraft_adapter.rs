@@ -59,6 +59,9 @@ pub struct SeamFlags {
     pub force_cut_ids: HashSet<usize>,
     #[serde(default)]
     pub never_cut_ids: HashSet<usize>,
+    /// [SCALE-SPLIT1] порог граней острова при авто-дроблении; 0 = MAX_PIECE_FACES
+    #[serde(default)]
+    pub max_piece_faces: usize,
 }
 /// [82-A] Настройки разбиения на части.
 /// mode: "off" (как раньше, одной частью) | "materials" (по usemtl из OBJ)
@@ -85,6 +88,7 @@ impl PartsConfig {
         let parse_ids = |name: &str| -> HashSet<usize> { obj.get(name).and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as usize)).collect()).unwrap_or_default() }; // [SEAM-IDS1]
         cfg.seam.force_cut_ids = parse_ids("force_cut_ids");
         cfg.seam.never_cut_ids = parse_ids("never_cut_ids");
+        if let Some(n) = obj.get("max_piece_faces").and_then(|x| x.as_u64()) { cfg.seam.max_piece_faces = (n as usize).clamp(20, 5000); } // [SCALE-SPLIT1]
         if let Some(m) = obj.get("mode").and_then(|x| x.as_str()) {
             if m == "materials" || m == "auto" || m == "manual" || m == "off" {
                 cfg.mode = m.to_string();
@@ -205,7 +209,7 @@ const FLAT_DEG: f64 = 10.0;
 const MAX_PIECE_FACES: usize = 400;
 const MIN_PIECE_FACES: usize = 40;
 
-fn split_oversized_islands(mesh: &Mesh, dual: &mut [ForestEdge]) { // [PERF-SPLIT1] размеры поддеревьев за один обход вместо BFS на каждое ребро
+fn split_oversized_islands(mesh: &Mesh, dual: &mut [ForestEdge], max_faces: usize) { // [PERF-SPLIT1] размеры поддеревьев за один обход вместо BFS на каждое ребро
     let nf = mesh.faces.len();
     if nf == 0 { return; }
     let mut cuts55 = 0usize;
@@ -220,7 +224,7 @@ fn split_oversized_islands(mesh: &Mesh, dual: &mut [ForestEdge]) { // [PERF-SPLI
         let mut comp_size: HashMap<usize, usize> = HashMap::new();
         for fi in 0..nf { *comp_size.entry(uf.find(fi)).or_insert(0) += 1; }
         let mut big_root = usize::MAX;
-        let mut big_len = MAX_PIECE_FACES;
+        let mut big_len = if max_faces == 0 { MAX_PIECE_FACES } else { max_faces }; // [SCALE-SPLIT1]
         for (r, s) in comp_size.iter() {
             if *s > big_len { big_len = *s; big_root = *r; }
         }
@@ -409,7 +413,7 @@ pub fn unfold_with_papercraft_flags(mesh: &Mesh, seam: &SeamFlags) -> Result<Pap
         { let key_k = if e.va < e.vb { (e.va, e.vb) } else { (e.vb, e.va) }; let eid_k = key_k.0 * mesh.vertices.len() + key_k.1; if seam.force_cut.contains(&key_k) || seam.force_cut_ids.contains(&eid_k) { continue; } } // [FORCECUT-PRE1] рез исключаем ДО Kruskal: дерево идёт в обход
         if uf.union(e.f1, e.f2) { e.in_tree = true; }
     }
-    let t_split_prof = std::time::Instant::now(); split_oversized_islands(mesh, &mut dual); eprintln!("[PROF-RS] split_oversized: {} мс", t_split_prof.elapsed().as_millis()); // [FORCECUT-ORDER]
+    let t_split_prof = std::time::Instant::now(); split_oversized_islands(mesh, &mut dual, seam.max_piece_faces); eprintln!("[PROF-RS] split_oversized: {} мс", t_split_prof.elapsed().as_millis()); // [FORCECUT-ORDER]
     let t0_dbg = dual.iter().filter(|e| e.in_tree).count();
     // [FORCECUT-DBG]
     {

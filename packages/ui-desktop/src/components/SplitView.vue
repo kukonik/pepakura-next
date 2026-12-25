@@ -34,6 +34,7 @@
           <span style="font-size: 12px; font-weight: bold;">3D Модель</span>
           <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;"><input type="checkbox" v-model="showWireframe3D"> Сетка</label>
           <button class="pepa-hud-btn" style="text-align: left;" :class="{ active: tool2DUi === 'cut' }" @click="setTool2D(tool2DUi === 'cut' ? 'view' : 'cut')" title="&#1056;&#1077;&#1079;&#1099; &#1088;&#1105;&#1073;&#1077;&#1088; (3D)">&#9986;&#65039; &#1056;&#1077;&#1079;&#1099;</button> <!-- [CUT3D-LEFT1] -->
+          <button class="pepa-hud-btn" style="text-align: left;" @click="openSizeDlg">&#128208; Размеры модели</button>
           <button class="pepa-hud-btn" style="text-align: left;" :disabled="busy3D || !(pendCut3D.length + pendJoin3D.length)" @click="applyCuts3D">&#9989; Применить резы ({{ pendCut3D.length + pendJoin3D.length }})</button>
           <button class="pepa-hud-btn" style="text-align: left;" :disabled="!(pendCut3D.length + pendJoin3D.length)" @click="clearCuts3D">&#10006; Сбросить отметки</button>
           <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;"><input type="checkbox" v-model="autoApply3D" @change="schedCuts3D"> Автоприменение (2,5 с)</label>
@@ -43,7 +44,7 @@
         <div v-show="viewMode !== '2d'" :style="viewMode === 'split' ? 'flex: 1 1 50%; border-right: 1px solid #333;' : 'flex: 1 1 100%;'" style="min-width: 0; overflow: hidden; position: relative;">
           <div v-if="isDraggingObj3D" style="position: absolute; inset: 8px; z-index: 45; border: 2px dashed #38bdf8; border-radius: 10px; background: rgba(14,165,233,0.14); display: flex; align-items: center; justify-content: center; pointer-events: none; color: #e0f2fe; font-size: 14px; font-weight: 600;">Отпустите .obj файл для загрузки в 3D</div>
           <div v-if="busy3D" style="position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 50; padding: 4px 12px; border-radius: 6px; background: rgba(14,99,156,0.92); color: #fff; font-size: 12px; pointer-events: none;">&#9203; &#1055;&#1077;&#1088;&#1077;&#1089;&#1095;&#1105;&#1090;&#8230;</div>
-          <ModelViewer3D :pendingCuts="pendCut3D" :pendingJoins="pendJoin3D" :cutMode="tool2DUi === 'cut'" @edge-click="onEdge3D" :meshData="objData" :mtlData="mtlData" :textureMap="textureMap" :showWireframe="showWireframe3D" :hoveredFace="hoveredFaceSync" :selectedFaces="selectedPieceFaces3D" :facePieces="facePieces3D" :bgColor="themeMode === 'dark' ? '#1e1e1e' : '#e5e7eb'" @hover-face="onHoverFace3D" @click-face="onClickFace3D" />
+          <ModelSizeDialog :open="sizeDlgOpen" :size="dlgSize" :max-scale="dlgMax" :scale="dlgScale" @apply="onSizeApply" @auto="onSizeAuto" @cancel="sizeDlgOpen = false" /> <ModelViewer3D :pendingCuts="pendCut3D" :pendingJoins="pendJoin3D" :cutMode="tool2DUi === 'cut'" @edge-click="onEdge3D" :meshData="objData" :mtlData="mtlData" :textureMap="textureMap" :showWireframe="showWireframe3D" :hoveredFace="hoveredFaceSync" :selectedFaces="selectedPieceFaces3D" :facePieces="facePieces3D" :bgColor="themeMode === 'dark' ? '#1e1e1e' : '#e5e7eb'" @hover-face="onHoverFace3D" @click-face="onClickFace3D" />
         </div>
         <div v-show="viewMode !== '3d'" :style="viewMode === 'split' ? 'flex: 1 1 50%;' : 'flex: 1 1 100%;'" style="min-width: 0; overflow: hidden; display: flex; flex-direction: column; background: #ffffff;">
           <div style="flex: 1; position: relative;">
@@ -232,6 +233,7 @@ if (!(window as any).__pepaDndV8Html) {
   console.log('[DND-V8] HTML5 drag&drop слушатели установлены');
 }
 import ModelViewer3D from './ModelViewer3D.vue';
+import ModelSizeDialog from './ModelSizeDialog.vue'; // [SCALE-USER1]
 
 function arrayBufferToBase64(buffer) {
   let binary = '';
@@ -295,7 +297,62 @@ const bottomOpen = ref(false); // [UI-BARS5] выдвижная нижняя п�
 const topOpen = ref(false); // [UI-BARS5] выдвижная верхняя панель
 const toggleLeftBar = () => { leftOpen.value = !leftOpen.value; setTimeout(() => window.dispatchEvent(new Event('resize')), 230); }; // [UI-BARS5]
 const toggleRightBar = () => { rightOpen.value = !rightOpen.value; setTimeout(() => window.dispatchEvent(new Event('resize')), 230); }; // [UI-BARS5]
-const busy3D = ref(false); const pendCut3D = ref<number[]>([]); const pendJoin3D = ref<number[]>([]); const autoApply3D = ref(false); const applyCuts3D = () => { window.dispatchEvent(new Event('pepa-apply3d')); }; const clearCuts3D = () => { pendCut3D.value = []; pendJoin3D.value = []; }; const schedCuts3D = () => { window.dispatchEvent(new Event('pepa-sched3d')); }; const onEdge3D = (eids: number[]) => { window.dispatchEvent(new CustomEvent('pepa-edge3d', { detail: { eids } })); }; // [CUT3D3]
+const busy3D = ref(false); const pendCut3D = ref<number[]>([]); const pendJoin3D = ref<number[]>([]); const autoApply3D = ref(false); const applyCuts3D = () => { window.dispatchEvent(new Event('pepa-apply3d')); }; const clearCuts3D = () => { pendCut3D.value = []; pendJoin3D.value = []; }; const schedCuts3D = () => { window.dispatchEvent(new Event('pepa-sched3d')); };
+// [SCALE-USER1] диалог «Размеры модели»: единый масштаб (мм на единицу) для 2D-раскладки и PDF
+const sizeDlgOpen = ref(false);
+const dlgSize = ref<[number, number, number]>([1, 1, 1]);
+const dlgScale = ref(1);
+const dlgMax = ref(0);
+const modelScaleMm = ref<number | null>(null);
+const objBounds3D = (): [number, number, number] | null => {
+  const src = String(objData.value || '');
+  const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  let n = 0;
+  for (const line of src.split('\n')) {
+    if (line.charCodeAt(0) !== 118 || line.charCodeAt(1) !== 32) continue;
+    const p = line.trim().split(/\s+/);
+    if (p.length < 4) continue;
+    const c = [Number(p[1]), Number(p[2]), Number(p[3])];
+    if (!c.every((x) => Number.isFinite(x))) continue;
+    for (let i = 0; i < 3; i++) { if (c[i] < mn[i]) mn[i] = c[i]; if (c[i] > mx[i]) mx[i] = c[i]; }
+    n++;
+  }
+  return n ? [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]] : null;
+};
+const openSizeDlg = () => {
+  const sz = objBounds3D(); if (!sz) return;
+  const auto = Number((window as any).__pageInfo55?.mmpu) || Number((window as any).__mmpu55prev) || 1;
+  dlgSize.value = sz; dlgMax.value = Number((window as any).__maxFitK55) || 0; dlgScale.value = modelScaleMm.value ?? auto; sizeDlgOpen.value = true;
+};
+const fitScaleLoop = async () => { // [SCALE-SPLIT2]
+  const w: any = window; w.__maxPieceFaces55 = 0; w.__skipTex55 = true;
+  try {
+    await doUnfold();
+    const k = Number(w.__userScaleMm) || 0;
+    if (k > 0) {
+      let lim = 400; let prev = Number(w.__maxFitK55) || 0;
+      for (let i = 0; i < 4; i++) {
+        if (prev <= 0 || prev >= k * 0.999) break;
+        const next = Math.floor(lim * 0.6); if (next < 60) break;
+        lim = next; w.__maxPieceFaces55 = lim;
+        await doUnfold();
+        const cur = Number(w.__maxFitK55) || 0;
+        if (cur <= prev * 1.01) { w.__maxPieceFaces55 = 0; await doUnfold(); break; }
+        prev = cur;
+      }
+      console.log('[SCALE-SPLIT2] k=' + k.toFixed(3) + ' лимит граней=' + (w.__maxPieceFaces55 || 'по умолчанию') + ' предел масштаба=' + (Number(w.__maxFitK55) || 0).toFixed(2));
+    }
+  } finally {
+    w.__skipTex55 = false;
+    try { loadTexImages(); scheduleTex55(); } catch (e) { console.warn('[SCALE-TEX1] ' + e); }
+  }
+};
+const relayoutScale = () => {
+  (window as any).__mmpu55prev = null; (window as any).__keepView2D = false; busy3D.value = true;
+  fitScaleLoop().finally(() => { busy3D.value = false; });
+};
+const onSizeApply = (k: number) => { sizeDlgOpen.value = false; modelScaleMm.value = k; (window as any).__userScaleMm = k; relayoutScale(); };
+const onSizeAuto = () => { sizeDlgOpen.value = false; modelScaleMm.value = null; (window as any).__userScaleMm = 0; relayoutScale(); }; const onEdge3D = (eids: number[]) => { window.dispatchEvent(new CustomEvent('pepa-edge3d', { detail: { eids } })); }; // [CUT3D3]
 const toggleBottomBar = () => { bottomOpen.value = !bottomOpen.value; setTimeout(() => window.dispatchEvent(new Event('resize')), 230); }; // [UI-BARS5]
 const toggleTopBar = () => { topOpen.value = !topOpen.value; setTimeout(() => window.dispatchEvent(new Event('resize')), 230); }; // [UI-BARS5]
 const toggleTheme = () => { themeMode.value = themeMode.value === 'dark' ? 'light' : 'dark'; draw2D(); };
@@ -454,7 +511,7 @@ const doUnfold = async () => {
   (window as any).__unfoldT055 = performance.now(); (window as any).__unfoldMs55 = 0; // [SPD-1] таймер развёртки
     const r = await invoke('unfold_mesh', {
   objData: currentObjData,
-  config: { algorithm: 'smart', parts: { mode: partsMode.value, concave_deg: 45, force_cut_ids: Array.from(seamForceCutIds), never_cut_ids: Array.from(seamNeverCutIds) } } // [82-A]
+  config: { algorithm: 'smart', parts: { mode: partsMode.value, concave_deg: 45, force_cut_ids: Array.from(seamForceCutIds), never_cut_ids: Array.from(seamNeverCutIds), max_piece_faces: Number((window as any).__maxPieceFaces55) || 0 } } // [82-A]
 });
 unfoldData.value = r;
     console.log("[RUST RAW RESPONSE] pieces:", (r as any)?.pieces?.length, "faces_2d:", (r as any)?.faces_2d?.length, "edge_pairs:", (r as any)?.edge_pairs?.length); // [PERF-LOG1] без JSON.stringify всего ответа
@@ -618,6 +675,7 @@ function drawTexTri(g: any, img: any, src: any, dst: any) {
   g.transform(a, b, c, d, e, f); g.drawImage(img, 0, 0); g.restore();
 }
 function buildTexLayer() {
+  if ((window as any).__skipTex55) { texLayer = null; return; } // [SCALE-SPLIT2]
   texLayer = null;
   if (!texReady || !faces2D || !faces2D.length || !vertices2D || !vertices2D.length) { return; }
   let minX: any = Infinity; let minY: any = Infinity; let maxX: any = -Infinity; let maxY: any = -Infinity;
@@ -891,11 +949,12 @@ const layoutPieces78 = (pieces) => {
   // [PAG-1] постраничная раскладка A4 (WYSIWYG с PDF55): масштаб по крупнейшей детали, страницы 190x277мм, сетка страниц
   let maxW55: any = 0; let maxH55: any = 0;
   boxes.forEach((b: any) => { if (b.w > maxW55) { maxW55 = b.w; } if (b.h > maxH55) { maxH55 = b.h; } });
-  const mmpu55: any = (((window as any).__keepView2D && (window as any).__mmpu55prev) ? (window as any).__mmpu55prev : (Math.max(2, Math.min(400, Math.min(170 / maxW55, 270 / maxH55))))); (window as any).__mmpu55prev = mmpu55; // [SCALE-KEEP1]
+  { let kf = Infinity, bi = -1; boxes.forEach((b: any, i: number) => { const w = Math.max(b.w, 1e-9), h = Math.max(b.h, 1e-9); const c = Math.max(Math.min(170 / w, 270 / h), Math.min(270 / w, 170 / h)); if (c < kf) { kf = c; bi = i; } }); (window as any).__maxFitK55 = Number.isFinite(kf) ? kf : 0; if (bi >= 0) { const lb: any = boxes[bi]; console.log("[SCALE-LIMIT1] самая крупная деталь #" + bi + ": " + lb.w.toFixed(3) + " x " + lb.h.toFixed(3) + " ед., предел масштаба " + kf.toFixed(2)); } } // [SCALE-FIT1]
+  const mmpu55: any = ((window as any).__userScaleMm > 0) ? (window as any).__userScaleMm : (((window as any).__keepView2D && (window as any).__mmpu55prev) ? (window as any).__mmpu55prev : (Math.max(2, Math.min(400, ((window as any).__maxFitK55 || Math.min(170 / maxW55, 270 / maxH55)))))); (window as any).__mmpu55prev = mmpu55; // [SCALE-KEEP1]
   // [PAG-5] аспект-подгонка отключена (давала полосу); аспект области пишется при отрисовке
   // [PAG-8] A4 page layout: sheet 190x277mm (A4 minus printer margins), pieces zone 170x270mm (tab reserve)
   // [PAG-8] zoom knob: __a4Zoom55 in app console (0.5 = half scale, fewer sheets)
-  const zoomW55: any = Math.max(0.05, Math.min(1, (window as any).__a4Zoom55 || 1));
+  const zoomW55: any = ((window as any).__userScaleMm > 0) ? 1 : Math.max(0.05, Math.min(1, (window as any).__a4Zoom55 || 1)); // [SCALE-USER1]
   const mmpuP8: any = mmpu55 * zoomW55;
   const PAGEW8: any = 190 / mmpuP8, PAGEH8: any = 277 / mmpuP8; // sheet frame, units
   const CW8: any = 170 / mmpuP8, CH8: any = 270 / mmpuP8; // pieces zone, units
@@ -919,7 +978,7 @@ const layoutPieces78 = (pieces) => {
     const b: any = boxes[bi];
     let best: any = null, pg = -1;
     for (let p = 0; p < pagesR9.length && !best; p++) { const t = pick9(pagesR9[p], b.w, b.h); if (t) { best = t; pg = p; } }
-    if (!best) { pagesR9.push([{ x: 0, y: 0, w: CW8, h: CH8 }]); pg = pagesR9.length - 1; best = pick9(pagesR9[pg], b.w, b.h); }
+    if (!best) { pagesR9.push([{ x: 0, y: 0, w: CW8 + gapP8, h: CH8 + gapP8 }]); /* [SCALE-GAP1] зазор нужен только между деталями */ pg = pagesR9.length - 1; best = pick9(pagesR9[pg], b.w, b.h); }
     if (!best) best = { x: 0, y: 0, w: b.w, h: b.h, rot: false };
     const hx0 = best.x, hy0 = best.y, hx1 = best.x + best.w + gapP8, hy1 = best.y + best.h + gapP8, keep9: any = [];
     for (const f of pagesR9[pg]) {
@@ -1907,6 +1966,7 @@ canvas.addEventListener('mousedown', (e) => {
       }
       let mmpu = 1; // [TAB-F2] натуральный масштаб: 1 ед. = 1 мм; сжатие ТОЛЬКО если деталь с клапанами не влезает — клапаны всегда 5 мм на бумаге
       { let mw = 1e-9, mh = 1e-9; faceBB.forEach((bb: any) => { mw = Math.max(mw, bb[2] - bb[0]); mh = Math.max(mh, bb[3] - bb[1]); }); mmpu = Math.min(1, (TABF.ZW - 2 * TABF.TAB) / mw, (TABF.ZH - 2 * TABF.TAB) / mh); }
+      if ((window as any).__userScaleMm > 0) { mmpu = (window as any).__userScaleMm; } // [SCALE-USER1]
       const twU = TABF.TAB / mmpu;
 
       // рёбра: экземпляры (деталь, грань, 2D-концы); сгибы = два экземпляра одной детали с равными 2D-концами
