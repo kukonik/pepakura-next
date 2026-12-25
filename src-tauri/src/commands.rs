@@ -937,6 +937,7 @@ pub async fn unfold_mesh(
         println!("[unfold_mesh] config: {}", cfg);
     }
 
+    let t_cmd = std::time::Instant::now();
     let mesh = parse_obj_str(&obj_data)
         .map_err(|e| format!("Ошибка парсинга OBJ: {}", e))?;
     println!("[unfold_mesh] После парсинга: vertices={}, faces={}", mesh.vertices.len(), mesh.faces.len());
@@ -946,6 +947,8 @@ pub async fn unfold_mesh(
     }
 
     // [82-A] разбиение на части: config.parts.mode = "off"|"materials"|"auto"|"manual"
+    eprintln!("[PROF-CMD] parse OBJ: {} мс", t_cmd.elapsed().as_millis());
+    let t_unf = std::time::Instant::now();
     let parts_cfg = pepakura_core::papercraft_adapter::PartsConfig::from_json(
         config.as_ref().and_then(|c| c.get("parts"))
     );
@@ -959,11 +962,15 @@ pub async fn unfold_mesh(
 
     println!("[unfold_mesh] Готово: pieces={}, pages={}, folds={}, tabs={}",
         res.metrics.total_pieces, res.metrics.total_pages, res.metrics.total_folds, res.metrics.total_tabs);
+    eprintln!("[PROF-CMD] развёртка (spawn_blocking): {} мс", t_unf.elapsed().as_millis());
     for p in &res.parts {
         println!("[unfold_mesh] [82-A] часть {} «{}» ({}): граней={}", p.id, p.name, p.source, p.face_count);
     }
 
-    serde_json::to_value(&res).map_err(|e| format!("Ошибка сериализации: {}", e))
+    let t_ser = std::time::Instant::now();
+    let out = serde_json::to_value(&res).map_err(|e| format!("Ошибка сериализации: {}", e));
+    eprintln!("[PROF-CMD] to_value: {} мс; всего в команде: {} мс", t_ser.elapsed().as_millis(), t_cmd.elapsed().as_millis());
+    out
 }
 
 // Export PDF from raw 2D unfold data (vertices/faces). Used by SplitView.vue.

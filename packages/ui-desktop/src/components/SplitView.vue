@@ -457,7 +457,7 @@ const doUnfold = async () => {
   config: { algorithm: 'smart', parts: { mode: partsMode.value, concave_deg: 45, force_cut_ids: Array.from(seamForceCutIds), never_cut_ids: Array.from(seamNeverCutIds) } } // [82-A]
 });
 unfoldData.value = r;
-    console.log("[RUST RAW RESPONSE]", JSON.stringify(r)?.substring(0, 1500));
+    console.log("[RUST RAW RESPONSE] pieces:", (r as any)?.pieces?.length, "faces_2d:", (r as any)?.faces_2d?.length, "edge_pairs:", (r as any)?.edge_pairs?.length); // [PERF-LOG1] без JSON.stringify всего ответа
     if (true) {
       // lastMetrics deprecated
       rustResult.value += '✅ Развёртка выполнена\nДвижок: ' + r.engine_used + '\nДеталей: ' + (r.pieces?.length || 0) + '\nЧасти: ' + (((r.parts || []).map(pp => pp.name + ' [' + pp.face_count + 'гр]').join(', ')) || '—') + '\nВершин 2D: ' + (r.vertices_2d?.length || 0) + '\nГраней: ' + (r.faces?.length || 0);
@@ -647,7 +647,7 @@ function buildTexLayer() {
     drawTexTri(g, img, src, dst); drawn++;
   }
   texLayer = { canvas: cnv, minX: minX, minY: minY, w: spanX, h: spanY, drawn: drawn, mir: mir }; // [TEX-E3a]
-  console.log("[TEX-A] слой: " + drawn + "/" + faces2D.length + " граней, " + cnv.width + "x" + cnv.height + "px");
+  console.log('[PROF] текстурный слой готов: ' + Math.round(performance.now() - (window as any).__unfoldT055) + ' мс'); console.log("[TEX-A] слой: " + drawn + "/" + faces2D.length + " граней, " + cnv.width + "x" + cnv.height + "px");
   console.log("[TEX-E3b] зеркальных граней: " + mir + "/" + drawn + " (если > 0 — в модели зеркальные UV-копии, текстура на них отражена)"); // [TEX-E3b]
 }
 function scheduleTex55() { if ((window as any).__texQ55) { return; } (window as any).__texQ55 = 1; setTimeout(() => { (window as any).__texQ55 = 0; buildTexLayer(); draw2D(); }, 120); } // [TEX-Q] один прогон слоя на пачку onload вместо N+1
