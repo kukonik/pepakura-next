@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'; // [GIZMO1]
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'; // [SEAM3D2]
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'; // [SEAM3D2]
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'; // [SEAM3D2]
@@ -23,6 +24,7 @@ interface Props {
   pendingCuts?: number[]; // [CUT3D4]
   pendingJoins?: number[]; // [CUT3D4]
   bgColor?: string; // [THEME-3D1]
+  gizmoPfx?: string | null; gizmoMode?: string; gizmoCenter?: number[]; gizmoFaces?: number[]; partFaces?: number[]; gizmoKind?: string; gizmoFaceList?: number[]; // [GIZMO1] [PARTS1] [PARTS2]
   selectedFaces?: number[]; // [SEL-PIECE1]
   facePieces?: number[]; // [SEAM3D1]
 }
@@ -34,11 +36,11 @@ const props = withDefaults(defineProps<Props>(), {
   textureMappingMode: 'heuristic',
   showWireframe: false,
   hoveredFace: -1,
-  bgColor: '#1e1e1e',
+  bgColor: '#e5e7eb',
   selectedFaces: () => [],
   facePieces: () => []
 });
-const emit = defineEmits<{ (e: 'hover-face', fi: number): void; (e: 'click-face', fi: number): void; (e: 'edge-click', eids: number[]): void }>(); // [HOVER-SYNC1] [SEL-PIECE1]
+const emit = defineEmits<{ (e: 'hover-face', fi: number): void; (e: 'click-face', fi: number): void; (e: 'edge-click', eids: number[]): void; (e: 'model-transform', p: { pfx: string; dp: number[]; q: number[] }): void; (e: 'part-transform', p: { kind: string; dp: number[]; q: number[] }): void }>(); // [HOVER-SYNC1] [SEL-PIECE1]
 
 const containerRef = ref<HTMLDivElement | null>(null);
 
@@ -314,7 +316,7 @@ const init = () => {
   renderer.domElement.addEventListener('pointerdown', onPointerDown3D);
   renderer.domElement.addEventListener('pointerup', onPointerUp3D);
 
-  controls = new OrbitControls(camera, renderer.domElement);
+  controls = new OrbitControls(camera, renderer.domElement); initGizmo();
   controls.enableDamping = true;
   controls.dampingFactor = 0.05;
 
@@ -366,7 +368,122 @@ const disposeModel = (obj: THREE.Object3D) => {
     }
   });
 };
-const loadModel = async (objText: string, mtlText: string | null, texMap: Record<string, string> | null) => {
+// [GIZMO1] TransformControls: перемещение/вращение отдельной модели (меши определяются по префиксу материала m2_, m3_...)
+let tctl: any = null;
+let gizPivot: THREE.Object3D | null = null;
+let gizDragMeshes: THREE.Object3D[] = [];
+const gizStartPos = new THREE.Vector3();
+const gizMeshPfx = (m: any): string => {
+  const mm = Array.isArray(m.material) ? m.material[0] : m.material;
+  const r = /^(m\d+_)/.exec((mm && mm.name) || '');
+  return r ? r[1] : '';
+};
+const gizMeshInRange = (m: any): boolean => {
+  const r: any = props.gizmoFaces;
+  const lut: number[] | undefined = m.userData && m.userData.triToFi;
+  if (!r || r.length !== 2 || !lut) return false;
+  for (let i = 0; i < lut.length; i++) { if (lut[i] >= 0) return lut[i] >= r[0] && lut[i] < r[1]; }
+  return false;
+};
+// [PARTS2] гизмо частей: вращение вокруг шарнира (временный сдвиг вершин части и потомков) и перенос шарнира
+let gizVerts: Array<{ mesh: any; idx: number[]; orig: Float32Array }> = [];
+const gizCollectVerts = () => {
+  gizVerts = [];
+  const per = new Map<any, Set<number>>();
+  for (const fi of (props.gizmoFaceList || [])) {
+    const rec: any = faceMap3D[fi];
+    if (!rec) continue;
+    let st = per.get(rec.mesh);
+    if (!st) { st = new Set<number>(); per.set(rec.mesh, st); }
+    st.add(rec.a); st.add(rec.b); st.add(rec.c);
+  }
+  per.forEach((st, mesh) => {
+    const pos = mesh.geometry.getAttribute('position');
+    const idx = Array.from(st);
+    const orig = new Float32Array(idx.length * 3);
+    idx.forEach((vi, j) => { orig[j * 3] = pos.getX(vi); orig[j * 3 + 1] = pos.getY(vi); orig[j * 3 + 2] = pos.getZ(vi); });
+    gizVerts.push({ mesh, idx, orig });
+  });
+};
+const gizApplyRot = () => {
+  if (!gizPivot) return;
+  const P = gizPivot.position, Q = gizPivot.quaternion;
+  const tmp = new THREE.Vector3();
+  const inv = new THREE.Matrix4();
+  scene.updateMatrixWorld(true);
+  for (const g of gizVerts) {
+    inv.copy(g.mesh.matrixWorld).invert();
+    const pos = g.mesh.geometry.getAttribute('position');
+    g.idx.forEach((vi: number, j: number) => {
+      tmp.set(g.orig[j * 3], g.orig[j * 3 + 1], g.orig[j * 3 + 2]).applyMatrix4(g.mesh.matrixWorld);
+      tmp.sub(P).applyQuaternion(Q).add(P).applyMatrix4(inv);
+      pos.setXYZ(vi, tmp.x, tmp.y, tmp.z);
+    });
+    pos.needsUpdate = true;
+  }
+};
+const updateGizmo = () => {
+  if (!tctl || !gizPivot) return;
+  const c: any = props.gizmoCenter;
+  if (props.gizmoPfx == null || !currentModel || !c || c.length !== 3) { tctl.detach(); return; }
+  currentModel.updateMatrixWorld(true);
+  gizPivot.position.copy(currentModel.localToWorld(new THREE.Vector3(c[0], c[1], c[2])));
+  gizPivot.quaternion.identity();
+  const kind = props.gizmoKind || 'model';
+  tctl.setMode(kind === 'part-rot' ? 'rotate' : kind === 'part-pivot' ? 'translate' : (props.gizmoMode === 'rotate' ? 'rotate' : 'translate'));
+  tctl.setSpace('world');
+  tctl.attach(gizPivot);
+};
+const initGizmo = () => {
+  if (tctl) return;
+  tctl = new TransformControls(camera, renderer.domElement);
+  gizPivot = new THREE.Object3D();
+  scene.add(gizPivot);
+  scene.add((tctl.getHelper ? tctl.getHelper() : tctl) as THREE.Object3D);
+  tctl.addEventListener('objectChange', () => { if (props.gizmoKind === 'part-rot' && gizVerts.length) gizApplyRot(); });
+  tctl.addEventListener('dragging-changed', (e: any) => {
+    controls.enabled = !e.value;
+    if (!gizPivot || !currentModel) return;
+    const kind = props.gizmoKind || 'model';
+    if (e.value) {
+      gizStartPos.copy(gizPivot.position);
+      if (kind === 'part-rot') { gizCollectVerts(); return; }
+      if (kind === 'part-pivot') return;
+      gizDragMeshes = [];
+      currentModel.traverse((ch: any) => { if (ch.isMesh && gizMeshInRange(ch)) gizDragMeshes.push(ch); });
+      scene.updateMatrixWorld(true);
+      for (const m of gizDragMeshes) gizPivot.attach(m);
+    } else {
+      const s = currentModel.scale.x || 1;
+      const d = gizPivot.position.clone().sub(gizStartPos).divideScalar(s);
+      const q = gizPivot.quaternion;
+      const moved = d.length() > 1e-9 || Math.abs(q.w) < 0.9999999;
+      if (kind === 'model') {
+        scene.updateMatrixWorld(true);
+        for (const m of gizDragMeshes) currentModel.attach(m);
+        gizDragMeshes = [];
+        if (moved) emit('model-transform', { pfx: props.gizmoPfx ?? '', dp: [d.x, d.y, d.z], q: [q.x, q.y, q.z, q.w] });
+      } else {
+        gizVerts = [];
+        if (moved) emit('part-transform', { kind, dp: [d.x, d.y, d.z], q: [q.x, q.y, q.z, q.w] });
+      }
+    }
+  });
+};
+watch(() => [props.gizmoPfx, props.gizmoMode, props.gizmoCenter, props.gizmoKind], updateGizmo, { deep: true });
+
+// [LOADQ1] очередь загрузок: без наслоения старой модели на новую при асинхронной загрузке текстур
+let loadGen = 0;
+let loadChain: Promise<void> = Promise.resolve();
+const loadModel = (objText: string, mtlText: string | null, texMap: Record<string, string> | null): Promise<void> => {
+  const gen = ++loadGen;
+  loadChain = loadChain.then(async () => {
+    if (gen !== loadGen) return;
+    try { await loadModelImpl(objText, mtlText, texMap); } catch (e) { console.error('[LOADQ1]', e); }
+  });
+  return loadChain;
+};
+const loadModelImpl = async (objText: string, mtlText: string | null, texMap: Record<string, string> | null) => {
   clearHover3D();
   pickMeshes = [];
   if (currentModel) {
@@ -603,10 +720,30 @@ const loadModel = async (objText: string, mtlText: string | null, texMap: Record
   currentModel = parsedObj;
 
   controls.target.set(0, (size.y * scale) / 2, 0);
-  camera.position.set(0, (size.y * scale) / 2, 15);
+  camera.position.set(0, (size.y * scale) / 2, 15); updateGizmo();
   controls.update();
 };;
 
+watch(() => props.partFaces, (fis) => { // [PARTS1] подсветка части при наведении в панели
+  if (!selPieceMesh3D) return;
+  if (!fis || !fis.length) { selPieceMesh3D.visible = false; return; }
+  scene.updateMatrixWorld(true);
+  const pts = new Float32Array(fis.length * 9);
+  let w = 0;
+  const v = new THREE.Vector3();
+  for (const fi of fis) {
+    const rec = faceMap3D[fi]; if (!rec) continue;
+    const pos = rec.mesh.geometry.getAttribute('position'); if (!pos) continue;
+    for (const idx of [rec.a, rec.b, rec.c]) {
+      v.fromBufferAttribute(pos, idx).applyMatrix4(rec.mesh.matrixWorld);
+      pts[w++] = v.x; pts[w++] = v.y; pts[w++] = v.z;
+    }
+  }
+  if (!w) { selPieceMesh3D.visible = false; return; }
+  selPieceMesh3D.geometry.setAttribute('position', new THREE.BufferAttribute(pts.subarray(0, w), 3));
+  selPieceMesh3D.geometry.computeBoundingSphere();
+  selPieceMesh3D.visible = true;
+});
 watch(() => props.selectedFaces, (fis) => {
   if (!selPieceMesh3D) return;
   const hasSel = fis && fis.length > 0; if (currentModel) { currentModel.traverse((ch: any) => { if (ch.isMesh) { const ms = Array.isArray(ch.material) ? ch.material : [ch.material]; ms.forEach((m: any) => { if (m) { m.transparent = hasSel; m.opacity = hasSel ? 0.35 : 1.0; m.needsUpdate = true; } }); } }); }

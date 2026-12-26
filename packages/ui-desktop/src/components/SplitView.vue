@@ -1,6 +1,6 @@
 <template>
   <!-- [UI-BARS1] 4 панели: сверху — основные, слева — 3D, справа — 2D, снизу — информация -->
-  <div :class="'theme-' + themeMode" style="display: flex; flex-direction: column; height: 100vh; background: #18181b; color: #ccc; font-family: sans-serif;">
+  <div :class="'theme-' + themeMode" style="display: flex; flex-direction: column; height: 100vh; background: var(--bg-root); color: var(--fg-root); font-family: sans-serif;">
     <!-- [UI-BARS4] ручки выдвижных панелей поверх канвасов -->
     <button @click="toggleTopBar" style="position: fixed; top: 0px; left: 50%; transform: translateX(-50%); z-index: 61; border: 1px solid #3a3a3e; background: #252526; color: #ccc; cursor: pointer; padding: 1px 16px; font-size: 12px; border-radius: 0 0 8px 8px;">{{ topOpen ? '▲' : '▼' }}</button>
     <button @click="toggleLeftBar" style="position: fixed; top: 50%; left: 0px; transform: translateY(-50%); z-index: 61; border: 1px solid #3a3a3e; background: #252526; color: #ccc; cursor: pointer; padding: 14px 1px; font-size: 12px; border-radius: 0 8px 8px 0;">{{ leftOpen ? '◀' : '▶' }}</button>
@@ -29,12 +29,66 @@
       <button class="pepa-hud-btn" @click="toggleTheme">{{ themeMode === 'dark' ? '☀ Светлая' : '☾ Тёмная' }}</button>
     </div>
     <div style="flex: 1; display: flex; min-height: 0;">
-      <div :style="{ transform: leftOpen ? 'translateX(0)' : 'translateX(-105%)' }" style="position: fixed; top: 0px; bottom: 0px; left: 0px; width: 185px; z-index: 60; overflow-y: auto; background: #252526; border-right: 1px solid #333; padding-left: 18px; transition: transform 0.2s ease;">
-        <div style="width: 170px; height: 100%; padding: 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px;">
+      <div :style="{ transform: leftOpen ? 'translateX(0)' : 'translateX(-105%)' }" style="position: fixed; top: 0px; bottom: 0px; left: 0px; width: 33vw; min-width: 320px; z-index: 60; overflow-y: auto; background: var(--bg-drawer); color: var(--fg-hud); border-right: 1px solid var(--bd-hud); padding-left: 18px; transition: transform 0.2s ease;">
+        <div style="width: 100%; height: 100%; padding: 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px;">
           <span style="font-size: 12px; font-weight: bold;">3D Модель</span>
           <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;"><input type="checkbox" v-model="showWireframe3D"> Сетка</label>
           <button class="pepa-hud-btn" style="text-align: left;" :class="{ active: tool2DUi === 'cut' }" @click="setTool2D(tool2DUi === 'cut' ? 'view' : 'cut')" title="&#1056;&#1077;&#1079;&#1099; &#1088;&#1105;&#1073;&#1077;&#1088; (3D)">&#9986;&#65039; &#1056;&#1077;&#1079;&#1099;</button> <!-- [CUT3D-LEFT1] -->
           <button class="pepa-hud-btn" style="text-align: left;" @click="openSizeDlg">&#128208; Размеры модели</button>
+          <button class="pepa-hud-btn" style="text-align: left;" :disabled="!objData" @click="handleAddObj">&#10133; Добавить модель</button>
+          <button v-if="models.length" class="pepa-hud-btn" style="text-align: left;" @click="modelsOpen = !modelsOpen">&#9776; Модели ({{ models.length }})</button>
+          <div v-if="models.length && modelsOpen" style="margin-top:4px;width:100%;min-width:280px;box-sizing:border-box;font-size:11px;line-height:1.2;color:#1b1f27;background:#f4f6fa;padding:6px 8px;border-radius:6px;border:1px solid #b8c0cc;">
+            <div v-for="(m, mi) in models" :key="m.id" :style="{ borderTop: mi ? '1px solid #d5dae2' : 'none', padding: '3px 0' }">
+              <div style="display:flex;align-items:center;gap:4px;">
+                <div style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;">{{ mi + 1 }}. {{ m.name }} <span style="color:#5b6472;font-weight:400;">{{ fmtDim(m) }}</span></div>
+                <button title="Переместить в 3D" :style="{ border: '1px solid #b8c0cc', borderRadius: '4px', padding: '0 6px', height: '18px', cursor: 'pointer', background: (gizPfx === m.pfx && gizMode === 'translate') ? '#2563eb' : '#fff', color: (gizPfx === m.pfx && gizMode === 'translate') ? '#fff' : '#1b1f27' }" @click="toggleGiz(m, 'translate')">&#8596;</button>
+                <button title="Повернуть в 3D" :style="{ border: '1px solid #b8c0cc', borderRadius: '4px', padding: '0 6px', height: '18px', cursor: 'pointer', background: (gizPfx === m.pfx && gizMode === 'rotate') ? '#2563eb' : '#fff', color: (gizPfx === m.pfx && gizMode === 'rotate') ? '#fff' : '#1b1f27' }" @click="toggleGiz(m, 'rotate')">&#10227;</button>
+              </div>
+              <div v-for="r in sliderRows(m)" :key="r.key" style="display:grid;grid-template-columns:30px 1fr 56px;gap:4px;align-items:center;">
+                <span style="color:#1b1f27;">{{ r.label }}</span>
+                <input type="range" :min="r.min" :max="r.max" :step="r.step" :value="r.val" @input="liveM(m, r.key, $event)" @change="setM(m, r.key, $event)" style="width:100%;min-width:0;margin:0;height:14px;accent-color:#2563eb;">
+                <input type="number" step="any" :value="r.val" @change="setM(m, r.key, $event)" style="width:56px;box-sizing:border-box;padding:0 2px;font-size:11px;height:18px;color:#1b1f27;background:#fff;border:1px solid #b8c0cc;border-radius:3px;">
+              </div>
+              <div style="margin-top:2px;"><button class="pepa-hud-btn" style="padding:1px 6px;font-size:11px;color:#1b1f27;" @click="togglePartsUi(m)">{{ m.showParts ? '[-]' : '[+]' }} Части{{ m.parts ? ' (' + m.parts.length + ')' : '' }}</button></div>
+              <div v-if="m.showParts && m.parts" style="max-height:240px;overflow-y:auto;border:1px solid #d5dae2;border-radius:4px;padding:2px 4px;background:#fff;">
+                <div v-if="m.parts.length < 2" style="color:#b45309;">Модель — единая сетка. Для позы её нужно разделить на части (следующий шаг).</div>
+                <div v-for="p in m.parts" :key="p.id" style="border-bottom:1px solid #eceff3;" @mouseenter="hoverPart(m, p)" @mouseleave="partHi = []">
+                  <div style="cursor:pointer;display:flex;justify-content:space-between;gap:6px;" @click="openPart = (openPart === m.id + ':' + p.id) ? '' : (m.id + ':' + p.id)">
+                    <span>P{{ p.id + 1 }} · {{ p.nTri }} гр.</span>
+                    <span style="color:#5b6472;">{{ p.parent >= 0 ? 'от P' + (p.parent + 1) : 'корень' }}{{ (p.rot[0] || p.rot[1] || p.rot[2]) ? ' · повёрнут' : '' }}</span>
+                  </div>
+                  <div v-if="openPart === m.id + ':' + p.id" style="padding:2px 0 4px;">
+                    <div style="display:grid;grid-template-columns:52px 1fr;gap:4px;align-items:center;">
+                      <span>Родитель</span>
+                      <select :value="p.parent" @change="setPartParent(m, p, $event)" style="font-size:11px;height:18px;color:#1b1f27;background:#fff;border:1px solid #b8c0cc;">
+                        <option :value="-1">— нет —</option>
+                        <option v-for="q in partOptions(m, p)" :key="q.id" :value="q.id">P{{ q.id + 1 }} ({{ q.nTri }} гр.)</option>
+                      </select>
+                    </div>
+                    <div style="display:grid;grid-template-columns:52px 1fr 1fr 1fr;gap:3px;align-items:center;margin-top:2px;">
+                      <span>Шарнир</span>
+                      <input v-for="k in [0, 1, 2]" :key="k" type="number" step="any" :value="+p.pivot[k].toFixed(4)" @change="setPartPivot(m, p, k, $event)" style="width:100%;min-width:0;box-sizing:border-box;padding:0 2px;font-size:11px;height:18px;color:#1b1f27;background:#fff;border:1px solid #b8c0cc;border-radius:3px;">
+                    </div>
+                    <div v-for="k in [0, 1, 2]" :key="'r' + k" style="display:grid;grid-template-columns:30px 1fr 56px;gap:4px;align-items:center;">
+                      <span>{{ ['rX', 'rY', 'rZ'][k] }}</span>
+                      <input type="range" min="-180" max="180" step="1" :value="p.rot[k]" @input="livePartRot(p, k, $event)" @change="setPartRot(m, p, k, $event)" style="width:100%;min-width:0;margin:0;height:14px;accent-color:#2563eb;">
+                      <input type="number" step="any" :value="p.rot[k]" @change="setPartRot(m, p, k, $event)" style="width:56px;box-sizing:border-box;padding:0 2px;font-size:11px;height:18px;color:#1b1f27;background:#fff;border:1px solid #b8c0cc;border-radius:3px;">
+                    </div>
+                    <button class="pepa-hud-btn" style="padding:1px 6px;font-size:11px;color:#1b1f27;" @click="resetPart(m, p)">Сбросить часть</button>
+                    <div style="display:flex;gap:4px;margin-top:3px;">
+                      <button :style="{ border: '1px solid #b8c0cc', borderRadius: '4px', padding: '1px 6px', fontSize: '11px', cursor: 'pointer', background: partGizOn(m, p, 'part-rot') ? '#2563eb' : '#fff', color: partGizOn(m, p, 'part-rot') ? '#fff' : '#1b1f27' }" @click="togglePartGiz(m, p, 'part-rot')">&#10227; Гизмо вращения</button>
+                      <button :style="{ border: '1px solid #b8c0cc', borderRadius: '4px', padding: '1px 6px', fontSize: '11px', cursor: 'pointer', background: partGizOn(m, p, 'part-pivot') ? '#2563eb' : '#fff', color: partGizOn(m, p, 'part-pivot') ? '#fff' : '#1b1f27' }" @click="togglePartGiz(m, p, 'part-pivot')">&#8982; Гизмо шарнира</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <button v-if="models.length > 1" class="pepa-hud-btn" style="margin-top:4px;" @click="removeLastModel">Удалить последнюю</button>
+            <div style="display:flex;gap:4px;margin-top:4px;">
+              <button class="pepa-hud-btn" style="padding:2px 8px;font-size:11px;" :disabled="!models.length" @click="savePoseJson">Сохранить позу</button>
+              <button class="pepa-hud-btn" style="padding:2px 8px;font-size:11px;" :disabled="!models.length" @click="loadPoseJson">Загрузить позу</button>
+            </div>
+          </div>
           <button class="pepa-hud-btn" style="text-align: left;" :disabled="busy3D || !(pendCut3D.length + pendJoin3D.length)" @click="applyCuts3D">&#9989; Применить резы ({{ pendCut3D.length + pendJoin3D.length }})</button>
           <button class="pepa-hud-btn" style="text-align: left;" :disabled="!(pendCut3D.length + pendJoin3D.length)" @click="clearCuts3D">&#10006; Сбросить отметки</button>
           <label style="font-size: 12px; display: flex; align-items: center; gap: 4px;"><input type="checkbox" v-model="autoApply3D" @change="schedCuts3D"> Автоприменение (2,5 с)</label>
@@ -44,7 +98,7 @@
         <div v-show="viewMode !== '2d'" :style="viewMode === 'split' ? 'flex: 1 1 50%; border-right: 1px solid #333;' : 'flex: 1 1 100%;'" style="min-width: 0; overflow: hidden; position: relative;">
           <div v-if="isDraggingObj3D" style="position: absolute; inset: 8px; z-index: 45; border: 2px dashed #38bdf8; border-radius: 10px; background: rgba(14,165,233,0.14); display: flex; align-items: center; justify-content: center; pointer-events: none; color: #e0f2fe; font-size: 14px; font-weight: 600;">Отпустите .obj файл для загрузки в 3D</div>
           <div v-if="busy3D" style="position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 50; padding: 4px 12px; border-radius: 6px; background: rgba(14,99,156,0.92); color: #fff; font-size: 12px; pointer-events: none;">&#9203; &#1055;&#1077;&#1088;&#1077;&#1089;&#1095;&#1105;&#1090;&#8230;</div>
-          <ModelSizeDialog :open="sizeDlgOpen" :size="dlgSize" :max-scale="dlgMax" :scale="dlgScale" @apply="onSizeApply" @auto="onSizeAuto" @cancel="sizeDlgOpen = false" /> <ModelViewer3D :pendingCuts="pendCut3D" :pendingJoins="pendJoin3D" :cutMode="tool2DUi === 'cut'" @edge-click="onEdge3D" :meshData="objData" :mtlData="mtlData" :textureMap="textureMap" :showWireframe="showWireframe3D" :hoveredFace="hoveredFaceSync" :selectedFaces="selectedPieceFaces3D" :facePieces="facePieces3D" :bgColor="themeMode === 'dark' ? '#1e1e1e' : '#e5e7eb'" @hover-face="onHoverFace3D" @click-face="onClickFace3D" />
+          <ModelSizeDialog :open="sizeDlgOpen" :size="dlgSize" :max-scale="dlgMax" :scale="dlgScale" @apply="onSizeApply" @auto="onSizeAuto" @cancel="sizeDlgOpen = false" /> <ModelViewer3D :gizmoPfx="gizPfx" :gizmoMode="gizMode" :gizmoCenter="gizCenter2" :gizmoKind="gizKind" :gizmoFaceList="gizFaceList" @part-transform="onPartTransform" :gizmoFaces="gizFaces" :partFaces="partHi" @model-transform="onModelTransform" :pendingCuts="pendCut3D" :pendingJoins="pendJoin3D" :cutMode="tool2DUi === 'cut'" @edge-click="onEdge3D" :meshData="objData" :mtlData="mtlData" :textureMap="textureMap" :showWireframe="showWireframe3D" :hoveredFace="hoveredFaceSync" :selectedFaces="selectedPieceFaces3D" :facePieces="facePieces3D" :bgColor="themeMode === 'dark' ? '#1e1e1e' : '#e5e7eb'" @hover-face="onHoverFace3D" @click-face="onClickFace3D" />
         </div>
         <div v-show="viewMode !== '3d'" :style="viewMode === 'split' ? 'flex: 1 1 50%;' : 'flex: 1 1 100%;'" style="min-width: 0; overflow: hidden; display: flex; flex-direction: column; background: #ffffff;">
           <div style="flex: 1; position: relative;">
@@ -96,6 +150,7 @@ const unfoldData = ref(null);
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebview } from '@tauri-apps/api/webview'; import { getCurrentWindow } from '@tauri-apps/api/window'; // [DND-TEX4]
 import { open, save } from '@tauri-apps/plugin-dialog';
+import { computed as vueComputedG } from 'vue'; // [GIZMO1]
 import { readTextFile, readFile } from '@tauri-apps/plugin-fs';
 // [DND-V7B] drag&drop .obj: сырые слушатели tauri://drag-* (webview + окно) -> loadObjFromPath
 if (!(window as any).__pepaDndInit) { (window as any).__pepaDndInit = true; } // [DND-V7B] глушим старый блок [DND-WHEEL2]/[DND-DIAG5]
@@ -269,7 +324,7 @@ const uiActions2D: any = {}; const tool2DUi = ref('view'); const undoCount2D = r
 const setTool2D = (t: string) => { if (uiActions2D.setTool) uiActions2D.setTool(t); }; const undoSeamUi = () => { if (uiActions2D.undo) uiActions2D.undo(); }; const rotateSel2D = () => { if (uiActions2D.rotate) uiActions2D.rotate(); }; const redraw2D = () => { if (uiActions2D.draw) uiActions2D.draw(); }; // [PANEL3]
 const drawerOpen = ref(false); // [UI-FULL1] скрытая панель управления
 const viewMode = ref<'split' | '3d' | '2d'>('split'); // [UI-FULL1] режимы
-const themeMode = ref<'dark' | 'light'>('dark'); // [UI-FULL1] тема
+const themeMode = ref<'dark' | 'light'>('light'); // [UI-FULL1] тема
 let pageZoomBtns: Array<{ no: number; x: number; y: number; w: number; h: number; pg: any; pw: number; ph: number }> = [];
 let hoveredPageBtn: number = -1;
 let zoomedPageNo: number = -1;
@@ -387,7 +442,7 @@ const loadObjFromPath = async (filePath: string) => { // [DND-WHEEL1]
   try {
     const text = await readTextFile(filePath);
     objData.value = text;
-    console.log('[VUE LOAD] readTextFile returned. Length:', text?.length);
+    console.log('[VUE LOAD] readTextFile returned. Length:', text?.length); /* [SCALE-RESET1] новая модель: сброс пользовательского масштаба */ { const w0: any = window; w0.__userScaleMm = 0; w0.__maxPieceFaces55 = 0; w0.__mmpu55prev = null; modelScaleMm.value = null; sizeDlgOpen.value = false; }
     const mtlMatch = text.match(/mtllib\s+(.+)/);
     if (mtlMatch) {
       const objDir = filePath.substring(0, Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/')) + 1);
@@ -420,7 +475,7 @@ const loadObjFromPath = async (filePath: string) => { // [DND-WHEEL1]
         }
       } catch (e) { console.error('Ошибка загрузки MTL/текстур:', e); }
     }
-    rustResult.value = 'Файл загружен. Длина: ' + text.length + ' символов';
+    rustResult.value = 'Файл загружен. Длина: ' + text.length + ' символов'; (window as any).__addModelCnt = 1; models.value = [makeModelRec(filePath, text, mtlData.value, { ...textureMap.value }, '')]; gizPfx.value = null; gizPart.value = null; /* [MODELS1] */
   } catch (e: any) {
     rustResult.value = 'Ошибка загрузки: ' + e.toString();
   }
@@ -437,6 +492,497 @@ const handleLoadObj = async () => {
   }
 };
 
+// [MODELS1] список моделей: у каждой масштаб/сдвиг/поворот, сцена собирается composeObj()
+const models = ref<any[]>([]);
+const modelsOpen = ref(false);
+let modelIdSeq = 0;
+const fmtNum = (x: number) => String(+x.toPrecision(9));
+const modelBBox = (txt: string) => {
+  const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  for (const ln of txt.split('\n')) {
+    if (ln.charCodeAt(0) === 118 && ln.charCodeAt(1) === 32) {
+      const p = ln.trim().split(/\s+/);
+      for (let k = 0; k < 3; k++) { const x = parseFloat(p[k + 1]); if (isFinite(x)) { if (x < mn[k]) mn[k] = x; if (x > mx[k]) mx[k] = x; } }
+    }
+  }
+  return { mn, mx };
+};
+const countTris = (txt: string) => {
+  let n = 0;
+  for (const ln of txt.split('\n')) { const t = ln.trim(); if (t.startsWith('f ')) { const k = t.split(/\s+/).length - 1; if (k >= 3) n += k - 2; } }
+  return n;
+};
+const makeModelRec = (name: string, obj: string, mtl: string | null, tex: Record<string, string>, pfx: string) => ({
+  id: ++modelIdSeq, name: String(name || 'model').split(/[\\/]/).pop(), obj, mtl, tex, pfx,
+  s: 1, px: 0, py: 0, pz: 0, rx: 0, ry: 0, rz: 0, bb: modelBBox(obj), nTri: countTris(obj), parts: null as any, showParts: false
+});
+// [PARTS1] поза жёсткими частями: части = связные компоненты, иерархия, шарниры
+const partVMap = new Map<number, Int32Array>();
+const partVNMap = new Map<number, Int32Array>();
+const partHi = ref<number[]>([]);
+const openPart = ref('');
+const buildParts = (txt: string) => {
+  const vs: number[][] = [];
+  let nvnCnt = 0, tri = 0;
+  const faces: { vi: number[]; vn: number[]; t0: number; nt: number }[] = [];
+  for (const raw of txt.split(/\r?\n/)) {
+    const ln = raw.trim();
+    if (ln.startsWith('v ')) { const p = ln.split(/\s+/); vs.push([parseFloat(p[1]) || 0, parseFloat(p[2]) || 0, parseFloat(p[3]) || 0]); }
+    else if (ln.startsWith('vn ')) nvnCnt++;
+    else if (ln.startsWith('f ')) {
+      const vi: number[] = [], vn: number[] = [];
+      for (const tk of ln.slice(2).trim().split(/\s+/)) {
+        const pp = tk.split('/');
+        const a = parseInt(pp[0], 10);
+        vi.push(a < 0 ? vs.length + a : a - 1);
+        const c = pp.length > 2 && pp[2] ? parseInt(pp[2], 10) : NaN;
+        vn.push(isFinite(c) ? (c < 0 ? nvnCnt + c : c - 1) : -1);
+      }
+      const nt = Math.max(0, vi.length - 2);
+      faces.push({ vi, vn, t0: tri, nt });
+      tri += nt;
+    }
+  }
+  const par = new Int32Array(vs.length);
+  for (let i = 0; i < par.length; i++) par[i] = i;
+  const find = (x: number): number => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  for (const f of faces) for (let i = 1; i < f.vi.length; i++) {
+    if (f.vi[0] < 0 || f.vi[i] < 0 || f.vi[0] >= vs.length || f.vi[i] >= vs.length) continue;
+    const a = find(f.vi[0]), b = find(f.vi[i]);
+    if (a !== b) par[a] = b;
+  }
+  const rootPart = new Map<number, number>();
+  const parts: any[] = [];
+  const vPart = new Int32Array(vs.length).fill(-1);
+  const vnPart = new Int32Array(nvnCnt).fill(-1);
+  for (const f of faces) {
+    if (f.vi[0] < 0 || f.vi[0] >= vs.length) continue;
+    const r = find(f.vi[0]);
+    let pi = rootPart.get(r);
+    if (pi === undefined) {
+      pi = parts.length; rootPart.set(r, pi);
+      parts.push({ id: pi, nTri: 0, ranges: [] as number[], mn: [Infinity, Infinity, Infinity], mx: [-Infinity, -Infinity, -Infinity], parent: -1, pivot: [0, 0, 0], rot: [0, 0, 0] });
+    }
+    const P = parts[pi];
+    P.nTri += f.nt;
+    if (f.nt) P.ranges.push(f.t0, f.nt);
+    for (let i = 0; i < f.vi.length; i++) {
+      const v = f.vi[i]; if (v >= 0 && v < vs.length) vPart[v] = pi;
+      const n = f.vn[i]; if (n >= 0 && n < nvnCnt) vnPart[n] = pi;
+    }
+  }
+  for (let v = 0; v < vs.length; v++) {
+    const pi = vPart[v]; if (pi < 0) continue;
+    const P = parts[pi];
+    for (let k = 0; k < 3; k++) { if (vs[v][k] < P.mn[k]) P.mn[k] = vs[v][k]; if (vs[v][k] > P.mx[k]) P.mx[k] = vs[v][k]; }
+  }
+  for (const P of parts) P.pivot = [0, 1, 2].map((k) => (P.mn[k] + P.mx[k]) / 2);
+  return { parts, vPart, vnPart };
+};
+const ensureParts = (m: any) => {
+  if (m.parts) return;
+  const r = buildParts(m.obj);
+  m.parts = r.parts;
+  partVMap.set(m.id, r.vPart);
+  partVNMap.set(m.id, r.vnPart);
+};
+const togglePartsUi = (m: any) => { m.showParts = !m.showParts; if (m.showParts) ensureParts(m); };
+const hasPose = (m: any): boolean => !!(m.parts && m.parts.some((p: any) => p.rot[0] || p.rot[1] || p.rot[2]));
+const partMatsOf = (m: any): any[] | null => {
+  if (!hasPose(m)) return null;
+  const ps = m.parts;
+  const cache: any[] = [];
+  const get = (i: number, depth: number): any => {
+    if (cache[i]) return cache[i];
+    const p = ps[i];
+    const R = eulerMat(p.rot[0], p.rot[1], p.rot[2]);
+    const c = p.pivot;
+    const Rc = [0, 1, 2].map((r) => R[r][0] * c[0] + R[r][1] * c[1] + R[r][2] * c[2]);
+    let M = R;
+    let t = [c[0] - Rc[0], c[1] - Rc[1], c[2] - Rc[2]];
+    if (p.parent >= 0 && p.parent !== i && depth < 64) {
+      const P = get(p.parent, depth + 1);
+      const tt = [0, 1, 2].map((r) => P.M[r][0] * t[0] + P.M[r][1] * t[1] + P.M[r][2] * t[2] + P.t[r]);
+      M = mul3(P.M, M); t = tt;
+    }
+    cache[i] = { M, t };
+    return cache[i];
+  };
+  return ps.map((_: any, i: number) => get(i, 0));
+};
+const modelFaceOffset = (m: any): number => { let a = 0; for (const x of models.value) { if (x === m) return a; a += x.nTri; } return a; };
+const hoverPart = (m: any, p: any) => {
+  const a = modelFaceOffset(m), out: number[] = [];
+  for (let i = 0; i < p.ranges.length; i += 2) for (let j = 0; j < p.ranges[i + 1]; j++) out.push(a + p.ranges[i] + j);
+  partHi.value = out;
+};
+const partOptions = (m: any, p: any) => m.parts.filter((q: any) => q.id !== p.id);
+const setPartParent = (m: any, p: any, ev: Event) => {
+  const v = parseInt((ev.target as HTMLSelectElement).value, 10);
+  if (!isFinite(v) || v === p.id) return;
+  let c = v;
+  for (let i = 0; i < 200 && c >= 0; i++) { if (c === p.id) return; c = m.parts[c].parent; }
+  p.parent = v;
+  if (v >= 0) {
+    const q = m.parts[v];
+    p.pivot = [0, 1, 2].map((k) => Math.min(Math.max((q.mn[k] + q.mx[k]) / 2, p.mn[k]), p.mx[k]));
+  } else {
+    p.pivot = [0, 1, 2].map((k) => (p.mn[k] + p.mx[k]) / 2);
+  }
+  applyModels();
+};
+const setPartPivot = (m: any, p: any, k: number, ev: Event) => {
+  const v = parseFloat((ev.target as HTMLInputElement).value);
+  if (!isFinite(v)) return;
+  p.pivot[k] = v;
+  applyModels();
+};
+const livePartRot = (p: any, k: number, ev: Event) => { const v = parseFloat((ev.target as HTMLInputElement).value); if (isFinite(v)) p.rot[k] = v; };
+const setPartRot = (m: any, p: any, k: number, ev: Event) => { livePartRot(p, k, ev); applyModels(); };
+const resetPart = (m: any, p: any) => { p.rot = [0, 0, 0]; applyModels(); };
+const composeObj = (): string => {
+  const ms = models.value;
+  if (!ms.length) return '';
+  const isId = (m: any) => !hasPose(m) && m.s === 1 && !m.px && !m.py && !m.pz && !m.rx && !m.ry && !m.rz;
+  if (ms.length === 1 && isId(ms[0])) return ms[0].obj;
+  let ov = 0, ovt = 0, ovn = 0, first = true;
+  const out: string[] = [];
+  const d2r = Math.PI / 180;
+  for (const m of ms) {
+    const c = [0, 1, 2].map((k) => (m.bb.mn[k] + m.bb.mx[k]) / 2);
+    const cx = Math.cos(m.rx * d2r), sx = Math.sin(m.rx * d2r), cy = Math.cos(m.ry * d2r), sy = Math.sin(m.ry * d2r), cz = Math.cos(m.rz * d2r), sz = Math.sin(m.rz * d2r);
+    const rot = (x: number, y: number, z: number) => {
+      const y1 = y * cx - z * sx, z1 = y * sx + z * cx;
+      const x2 = x * cy + z1 * sy, z2 = -x * sy + z1 * cy;
+      return [x2 * cz - y1 * sz, x2 * sz + y1 * cz, z2];
+    };
+    const remap = (tok: string) => tok.split('/').map((p, i) => { if (!p) return p; const v = parseInt(p, 10); if (!isFinite(v) || v < 0) return p; return String(v + (i === 0 ? ov : i === 1 ? ovt : ovn)); }).join('/');
+    let nv = 0, nvt = 0, nvn = 0; const pmats = partMatsOf(m); const vpa = partVMap.get(m.id); const vnpa = partVNMap.get(m.id);
+    out.push('o model_' + m.id); /* [GIZMO2] отдельный объект на модель */
+    for (const raw of m.obj.split(/\r?\n/)) {
+      const ln = raw.trim();
+      if (!ln || ln.startsWith('#')) continue;
+      if (ln.startsWith('mtllib')) { if (first) out.push(ln); continue; }
+      if (ln.startsWith('v ')) {
+        nv++;
+        const p = ln.split(/\s+/);
+        const x = parseFloat(p[1]), y = parseFloat(p[2]), z = parseFloat(p[3]);
+        if (!isFinite(x) || !isFinite(y) || !isFinite(z)) { out.push(ln); continue; }
+        let px0 = x, py0 = y, pz0 = z;
+        if (pmats && vpa) { const pi = vpa[nv - 1]; if (pi >= 0 && pmats[pi]) { const pm = pmats[pi]; px0 = pm.M[0][0] * x + pm.M[0][1] * y + pm.M[0][2] * z + pm.t[0]; py0 = pm.M[1][0] * x + pm.M[1][1] * y + pm.M[1][2] * z + pm.t[1]; pz0 = pm.M[2][0] * x + pm.M[2][1] * y + pm.M[2][2] * z + pm.t[2]; } }
+        const r = rot((px0 - c[0]) * m.s, (py0 - c[1]) * m.s, (pz0 - c[2]) * m.s);
+        out.push('v ' + fmtNum(r[0] + c[0] + m.px) + ' ' + fmtNum(r[1] + c[1] + m.py) + ' ' + fmtNum(r[2] + c[2] + m.pz) + (p.length > 4 ? ' ' + p.slice(4).join(' ') : ''));
+      } else if (ln.startsWith('vn ')) {
+        nvn++;
+        const p = ln.split(/\s+/);
+        const x = parseFloat(p[1]), y = parseFloat(p[2]), z = parseFloat(p[3]);
+        if (!isFinite(x) || !isFinite(y) || !isFinite(z)) { out.push(ln); continue; }
+        let nx0 = x, ny0 = y, nz0 = z;
+        if (pmats && vnpa) { const pi = vnpa[nvn - 1]; if (pi >= 0 && pmats[pi]) { const pm = pmats[pi]; nx0 = pm.M[0][0] * x + pm.M[0][1] * y + pm.M[0][2] * z; ny0 = pm.M[1][0] * x + pm.M[1][1] * y + pm.M[1][2] * z; nz0 = pm.M[2][0] * x + pm.M[2][1] * y + pm.M[2][2] * z; } }
+        const r = rot(nx0, ny0, nz0);
+        out.push('vn ' + fmtNum(r[0]) + ' ' + fmtNum(r[1]) + ' ' + fmtNum(r[2]));
+      } else if (ln.startsWith('vt ')) { nvt++; out.push(ln); }
+      else if (ln.startsWith('f ')) out.push('f ' + ln.slice(2).trim().split(/\s+/).map(remap).join(' '));
+      else out.push(ln);
+    }
+    ov += nv; ovt += nvt; ovn += nvn; first = false;
+  }
+  return out.join('\n') + '\n';
+};
+const applyModels = async () => {
+  const w: any = window; const ms = models.value;
+  mtlData.value = ms.some((m: any) => m.mtl) ? ms.map((m: any) => m.mtl || '').join('\n') : null;
+  const tm: Record<string, string> = {};
+  for (const m of ms) Object.assign(tm, m.tex);
+  textureMap.value = tm;
+  w.__keepView2D = false; w.__mmpu55prev = null; w.__prevFaceXY = null; w.__stickyPrev = null;
+  const composed = composeObj();
+  objData.value = ''; /* [MODELS2] как при загрузке: очистка сцены перед новой */
+  await new Promise((r) => setTimeout(r, 60));
+  objData.value = composed;
+};
+const fmtDim = (m: any) => [0, 1, 2].map((k) => ((m.bb.mx[k] - m.bb.mn[k]) * m.s).toFixed(2)).join(' x ');
+const setM = (m: any, key: string, ev: Event) => {
+  const v = parseFloat((ev.target as HTMLInputElement).value);
+  if (!isFinite(v)) return;
+  if (key === 's') { if (v <= 0) return; m.s = v / 100; } else { m[key] = v; }
+  applyModels();
+};
+const liveM = (m: any, key: string, ev: Event) => {
+  const v = parseFloat((ev.target as HTMLInputElement).value);
+  if (!isFinite(v)) return;
+  if (key === 's') { if (v <= 0) return; m.s = v / 100; } else { m[key] = v; }
+};
+const sliderRows = (m: any) => {
+  let ext = 0;
+  for (const mm of models.value) ext += Math.max(...[0, 1, 2].map((k) => mm.bb.mx[k] - mm.bb.mn[k]), 1e-6) * mm.s;
+  const R = Math.max(ext * 2, 1e-6);
+  const st = +(R / 400).toPrecision(2);
+  return [
+    { key: 's', label: 'Мас%', val: +(m.s * 100).toFixed(1), min: 5, max: 400, step: 1 },
+    { key: 'px', label: 'X', val: +m.px.toFixed(4), min: -R, max: R, step: st },
+    { key: 'py', label: 'Y', val: +m.py.toFixed(4), min: -R, max: R, step: st },
+    { key: 'pz', label: 'Z', val: +m.pz.toFixed(4), min: -R, max: R, step: st },
+    { key: 'rx', label: 'rX', val: m.rx, min: -180, max: 180, step: 1 },
+    { key: 'ry', label: 'rY', val: m.ry, min: -180, max: 180, step: 1 },
+    { key: 'rz', label: 'rZ', val: m.rz, min: -180, max: 180, step: 1 }
+  ];
+};
+// [GIZMO1] гизмо: выбранная модель, режим, центр, перевод дельты вьювера в поля модели
+const gizPfx = ref<string | null>(null);
+const gizMode = ref<'translate' | 'rotate'>('translate');
+const gizCenter = vueComputedG(() => {
+  const m: any = models.value.find((x: any) => x.pfx === gizPfx.value);
+  if (!m) return undefined;
+  const c = [0, 1, 2].map((k) => (m.bb.mn[k] + m.bb.mx[k]) / 2);
+  return [c[0] + m.px, c[1] + m.py, c[2] + m.pz];
+});
+const gizFaces = vueComputedG(() => {
+  let a = 0;
+  for (const x of models.value) { const b = a + x.nTri; if (x.pfx === gizPfx.value) return [a, b]; a = b; }
+  return undefined;
+});
+// [PARTS2] гизмо частей скелета + сохранение позы в JSON
+const gizPart = ref<{ mid: number; pid: number; kind: 'part-rot' | 'part-pivot' } | null>(null);
+const gizKind = vueComputedG(() => (gizPart.value ? gizPart.value.kind : 'model'));
+const transpose3 = (a: number[][]) => [0, 1, 2].map((i) => [0, 1, 2].map((j) => a[j][i]));
+const quatToMat = (q: number[]) => {
+  const x = q[0], y = q[1], z = q[2], w = q[3];
+  return [
+    [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+    [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+    [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]
+  ];
+};
+const matToEulerZYX = (M: number[][]) => {
+  const ey = Math.asin(-Math.max(-1, Math.min(1, M[2][0])));
+  let ex = 0, ez = 0;
+  if (Math.abs(M[2][0]) < 0.9999999) { ex = Math.atan2(M[2][1], M[2][2]); ez = Math.atan2(M[1][0], M[0][0]); }
+  else { ex = 0; ez = Math.atan2(-M[0][1], M[1][1]); }
+  const k = 180 / Math.PI;
+  return [+(ex * k).toFixed(2), +(ey * k).toFixed(2), +(ez * k).toFixed(2)];
+};
+const modelXform = (m: any, v: number[]) => {
+  const c = [0, 1, 2].map((k) => (m.bb.mn[k] + m.bb.mx[k]) / 2);
+  const R = eulerMat(m.rx, m.ry, m.rz);
+  const d = [(v[0] - c[0]) * m.s, (v[1] - c[1]) * m.s, (v[2] - c[2]) * m.s];
+  const pos = [m.px, m.py, m.pz];
+  return [0, 1, 2].map((r) => R[r][0] * d[0] + R[r][1] * d[1] + R[r][2] * d[2] + c[r] + pos[r]);
+};
+const parentPoseOf = (m: any, p: any) => {
+  const mats = partMatsOf(m);
+  if (mats && p.parent >= 0 && mats[p.parent]) return mats[p.parent];
+  return { M: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], t: [0, 0, 0] };
+};
+const partPoseCenter = (m: any, p: any): number[] => {
+  const P = parentPoseOf(m, p);
+  const pv = p.pivot;
+  const pt = [0, 1, 2].map((r) => P.M[r][0] * pv[0] + P.M[r][1] * pv[1] + P.M[r][2] * pv[2] + P.t[r]);
+  return modelXform(m, pt);
+};
+const gizCenter2 = vueComputedG(() => {
+  const gp = gizPart.value;
+  if (!gp) return gizCenter.value;
+  const m: any = models.value.find((x: any) => x.id === gp.mid);
+  if (!m || !m.parts || !m.parts[gp.pid]) return undefined;
+  return partPoseCenter(m, m.parts[gp.pid]);
+});
+const gizFaceList = vueComputedG(() => {
+  const gp = gizPart.value;
+  const out: number[] = [];
+  if (!gp || gp.kind !== 'part-rot') return out;
+  const m: any = models.value.find((x: any) => x.id === gp.mid);
+  if (!m || !m.parts) return out;
+  const sel = new Set<number>([gp.pid]);
+  let ch = true;
+  while (ch) { ch = false; for (const q of m.parts) { if (!sel.has(q.id) && q.parent >= 0 && sel.has(q.parent)) { sel.add(q.id); ch = true; } } }
+  const a = modelFaceOffset(m);
+  sel.forEach((id) => { const P = m.parts[id]; for (let i = 0; i < P.ranges.length; i += 2) for (let j = 0; j < P.ranges[i + 1]; j++) out.push(a + P.ranges[i] + j); });
+  return out;
+});
+const partGizOn = (m: any, p: any, kind: string) => !!(gizPart.value && gizPart.value.mid === m.id && gizPart.value.pid === p.id && gizPart.value.kind === kind);
+const togglePartGiz = (m: any, p: any, kind: 'part-rot' | 'part-pivot') => {
+  if (partGizOn(m, p, kind)) { gizPart.value = null; gizPfx.value = null; return; }
+  gizPart.value = { mid: m.id, pid: p.id, kind };
+  gizPfx.value = m.pfx;
+  (gizMode as any).value = 'part';
+};
+const onPartTransform = (e: { kind: string; dp: number[]; q: number[] }) => {
+  const gp = gizPart.value;
+  if (!gp) return;
+  const m: any = models.value.find((x: any) => x.id === gp.mid);
+  if (!m || !m.parts) return;
+  const p = m.parts[gp.pid];
+  if (!p) return;
+  const Rm = eulerMat(m.rx, m.ry, m.rz);
+  const RmT = transpose3(Rm);
+  const pm = parentPoseOf(m, p);
+  if (e.kind === 'part-rot') {
+    const Ql = mul3(RmT, mul3(quatToMat(e.q), Rm));
+    const Rn = mul3(transpose3(pm.M), mul3(Ql, mul3(pm.M, eulerMat(p.rot[0], p.rot[1], p.rot[2]))));
+    p.rot = matToEulerZYX(Rn);
+  } else if (e.kind === 'part-pivot') {
+    const dl = [0, 1, 2].map((r) => (RmT[r][0] * e.dp[0] + RmT[r][1] * e.dp[1] + RmT[r][2] * e.dp[2]) / (m.s || 1));
+    const cur = [0, 1, 2].map((r) => pm.M[r][0] * p.pivot[0] + pm.M[r][1] * p.pivot[1] + pm.M[r][2] * p.pivot[2] + pm.t[r]);
+    const d2 = [cur[0] + dl[0] - pm.t[0], cur[1] + dl[1] - pm.t[1], cur[2] + dl[2] - pm.t[2]];
+    p.pivot = [0, 1, 2].map((r) => pm.M[0][r] * d2[0] + pm.M[1][r] * d2[1] + pm.M[2][r] * d2[2]);
+  }
+  applyModels();
+};
+const poseToJson = () => JSON.stringify({
+  version: 1, app: 'pepakura-next',
+  models: models.value.map((m: any) => ({
+    name: m.name, faces: m.nTri, s: m.s, px: m.px, py: m.py, pz: m.pz, rx: m.rx, ry: m.ry, rz: m.rz,
+    parts: m.parts ? m.parts.map((p: any) => ({ id: p.id, nTri: p.nTri, parent: p.parent, pivot: p.pivot, rot: p.rot })) : null
+  }))
+}, null, 2);
+const savePoseJson = async () => {
+  try {
+    if (!models.value.length) return;
+    const fp = await save({ filters: [{ name: 'Pose JSON', extensions: ['json'] }], defaultPath: 'pose.json' });
+    if (!fp) return;
+    const json = poseToJson();
+    try {
+      const fsm: any = await import('@tauri-apps/plugin-fs');
+      await fsm.writeTextFile(fp as string, json);
+      rustResult.value = 'Поза сохранена: ' + fp;
+    } catch (e: any) {
+      try { await navigator.clipboard.writeText(json); } catch (e2) { /* нет доступа к буферу */ }
+      rustResult.value = 'Не удалось записать файл (' + String(e) + '). JSON скопирован в буфер обмена.';
+    }
+  } catch (e: any) { rustResult.value = 'Ошибка сохранения позы: ' + e.toString(); }
+};
+const loadPoseJson = async () => {
+  try {
+    const fp = await open({ multiple: false, filters: [{ name: 'Pose JSON', extensions: ['json'] }] });
+    if (!fp) return;
+    const data = JSON.parse(await readTextFile(fp as string));
+    const arr: any[] = Array.isArray(data && data.models) ? data.models : [];
+    let applied = 0, skippedParts = 0;
+    arr.forEach((sm: any, i: number) => {
+      const m: any = models.value[i];
+      if (!m) return;
+      for (const k of ['s', 'px', 'py', 'pz', 'rx', 'ry', 'rz']) { if (typeof sm[k] === 'number' && isFinite(sm[k])) m[k] = sm[k]; }
+      if (!(m.s > 0)) m.s = 1;
+      if (Array.isArray(sm.parts)) {
+        ensureParts(m);
+        if (m.parts.length === sm.parts.length) {
+          sm.parts.forEach((sp: any, j: number) => {
+            const p = m.parts[j];
+            if (p.nTri !== sp.nTri) { skippedParts++; return; }
+            if (typeof sp.parent === 'number' && sp.parent >= -1 && sp.parent < m.parts.length && sp.parent !== j) p.parent = sp.parent;
+            if (Array.isArray(sp.pivot) && sp.pivot.length === 3 && sp.pivot.every((x: any) => isFinite(x))) p.pivot = sp.pivot.slice();
+            if (Array.isArray(sp.rot) && sp.rot.length === 3 && sp.rot.every((x: any) => isFinite(x))) p.rot = sp.rot.slice();
+          });
+        } else { skippedParts += sm.parts.length; }
+      }
+      applied++;
+    });
+    applyModels();
+    rustResult.value = 'Поза загружена: моделей ' + applied + (skippedParts ? ', пропущено частей: ' + skippedParts : '');
+  } catch (e: any) { rustResult.value = 'Ошибка загрузки позы: ' + e.toString(); }
+};
+const toggleGiz = (m: any, mode: 'translate' | 'rotate') => {
+  gizPart.value = null;
+  if (gizPfx.value === m.pfx && gizMode.value === mode) gizPfx.value = null;
+  else { gizPfx.value = m.pfx; gizMode.value = mode; }
+};
+const mul3 = (a: number[][], b: number[][]) => a.map((_, i) => [0, 1, 2].map((j) => a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j]));
+const eulerMat = (rx: number, ry: number, rz: number) => {
+  const d = Math.PI / 180;
+  const cx = Math.cos(rx * d), sx = Math.sin(rx * d), cy = Math.cos(ry * d), sy = Math.sin(ry * d), cz = Math.cos(rz * d), sz = Math.sin(rz * d);
+  const Rx = [[1, 0, 0], [0, cx, -sx], [0, sx, cx]];
+  const Ry = [[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]];
+  const Rz = [[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]];
+  return mul3(Rz, mul3(Ry, Rx));
+};
+const onModelTransform = (p: { pfx: string; dp: number[]; q: number[] }) => {
+  const m: any = models.value.find((x: any) => x.pfx === p.pfx);
+  if (!m) return;
+  m.px += p.dp[0]; m.py += p.dp[1]; m.pz += p.dp[2];
+  const x = p.q[0], y = p.q[1], z = p.q[2], w = p.q[3];
+  const Q = [
+    [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+    [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+    [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]
+  ];
+  const M = mul3(Q, eulerMat(m.rx, m.ry, m.rz));
+  const ey = Math.asin(-Math.max(-1, Math.min(1, M[2][0])));
+  let ex = 0, ez = 0;
+  if (Math.abs(M[2][0]) < 0.9999999) { ex = Math.atan2(M[2][1], M[2][2]); ez = Math.atan2(M[1][0], M[0][0]); }
+  else { ex = 0; ez = Math.atan2(-M[0][1], M[1][1]); }
+  const r2d = 180 / Math.PI;
+  m.rx = +(ex * r2d).toFixed(2); m.ry = +(ey * r2d).toFixed(2); m.rz = +(ez * r2d).toFixed(2);
+  applyModels();
+};
+const removeLastModel = () => { if (models.value.length <= 1) return; models.value.pop(); applyModels(); };
+const appendObjFromPath = async (filePath: string) => {
+  filePath = String(filePath || '').replace(/^\\\\\?\\/, '');
+  if (!filePath || !objData.value) return;
+  if (!filePath.toLowerCase().endsWith('.obj')) { rustResult.value = 'Поддерживаются только .obj файлы (получен: ' + filePath + ')'; return; }
+  try {
+    const w: any = window;
+    if (!models.value.length) models.value = [makeModelRec('model', objData.value, mtlData.value, { ...textureMap.value }, '')];
+    const n = (w.__addModelCnt = (w.__addModelCnt || 1) + 1);
+    const pfx = 'm' + n + '_';
+    const newText = await readTextFile(filePath);
+    const prepared = newText.split(/\r?\n/).map((l) => { const t = l.trim(); return t.startsWith('usemtl ') ? 'usemtl ' + pfx + t.slice(7).trim() : l; }).join('\n');
+    let mtlOut: string | null = null;
+    const tex: Record<string, string> = {};
+    const mtlMatch = newText.match(/mtllib\s+(.+)/);
+    if (mtlMatch) {
+      const objDir = filePath.substring(0, Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/')) + 1);
+      try {
+        const mtlText = await readTextFile(objDir + mtlMatch[1].trim());
+        const texCache: Record<string, string> = {};
+        let cur: string | null = null;
+        const renamed: string[] = [];
+        for (const rawLine of mtlText.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          const nm = line.match(/^newmtl\s+(.+)/i);
+          if (nm) { cur = nm[1].trim(); renamed.push('newmtl ' + pfx + cur); continue; }
+          renamed.push(rawLine);
+          const mm = line.match(/^map_Kd\s+(.+)/i);
+          if (mm && cur) {
+            try {
+              const texName = mm[1].trim();
+              if (!texCache[texName]) {
+                const tb = (await readFile(objDir + texName)) as Uint8Array;
+                const mime = (tb.length > 2 && tb[0] === 0xFF && tb[1] === 0xD8) ? 'image/jpeg' : 'image/png';
+                texCache[texName] = 'data:' + mime + ';base64,' + arrayBufferToBase64(tb);
+              }
+              tex[pfx + cur] = texCache[texName];
+            } catch (texErr) { console.warn('[MODELS1] текстура не прочитана: ' + cur + ' — ' + String(texErr)); }
+          }
+        }
+        mtlOut = renamed.join('\n');
+      } catch (e) { console.error('[MODELS1] MTL/текстуры:', e); }
+    }
+    const rec = makeModelRec(filePath, prepared, mtlOut, tex, pfx);
+    const cb = modelBBox(composeObj());
+    if (isFinite(cb.mx[0]) && isFinite(rec.bb.mn[0])) {
+      const span = cb.mx[0] - cb.mn[0];
+      rec.px = cb.mx[0] - rec.bb.mn[0] + span * 0.1;
+      rec.py = cb.mn[1] - rec.bb.mn[1];
+      rec.pz = (cb.mn[2] + cb.mx[2]) / 2 - (rec.bb.mn[2] + rec.bb.mx[2]) / 2;
+    }
+    models.value.push(rec);
+    modelsOpen.value = true;
+    applyModels();
+    rustResult.value = 'Добавлена модель: ' + rec.name + ' (всего моделей: ' + models.value.length + ')';
+    console.log('[MODELS1] добавлено ' + rec.name + ' pos=' + [rec.px, rec.py, rec.pz].map((x: number) => x.toFixed(3)).join(',') + ' pfx=' + pfx);
+  } catch (e: any) {
+    rustResult.value = 'Ошибка добавления модели: ' + e.toString();
+  }
+};
+const handleAddObj = async () => {
+  try {
+    const filePath = await open({ multiple: false, filters: [{ name: '3D Models', extensions: ['obj'] }] });
+    if (filePath) await appendObjFromPath(filePath as string);
+  } catch (e: any) {
+    rustResult.value = 'Ошибка диалога: ' + e.toString();
+  }
+};
 // === SIMPLIFY-1A v1 funcs ===
 function triCountObj(s: string): number {
   let n = 0;
@@ -2306,8 +2852,8 @@ canvas.addEventListener('mousedown', (e) => {
 
 <style scoped>
 .pepa-shell { position: relative; width: 100vw; height: 100vh; overflow: hidden; font-family: 'Segoe UI', system-ui, sans-serif; }
-.theme-dark { --bg-hud: rgba(30, 30, 34, 0.88); --bd-hud: rgba(255, 255, 255, 0.14); --fg-hud: #f4f4f5; --bg-drawer: rgba(28, 28, 32, 0.96); --bg-card: #27272a; --bd-card: #3f3f46; --fg-muted: #a1a1aa; --bg-input: #18181b; }
-.theme-light { --bg-hud: rgba(255, 255, 255, 0.92); --bd-hud: rgba(0, 0, 0, 0.15); --fg-hud: #18181b; --bg-drawer: rgba(250, 250, 252, 0.97); --bg-card: #ffffff; --bd-card: #d4d4d8; --fg-muted: #52525b; --bg-input: #f4f4f5; }
+.theme-dark { --bg-root: #18181b; --fg-root: #cccccc; --bg-hud: rgba(30, 30, 34, 0.88); --bd-hud: rgba(255, 255, 255, 0.14); --fg-hud: #f4f4f5; --bg-drawer: rgba(28, 28, 32, 0.96); --bg-card: #27272a; --bd-card: #3f3f46; --fg-muted: #a1a1aa; --bg-input: #18181b; }
+.theme-light { --bg-root: #e5e7eb; --fg-root: #18181b; --bg-hud: rgba(255, 255, 255, 0.92); --bd-hud: rgba(0, 0, 0, 0.15); --fg-hud: #18181b; --bg-drawer: rgba(250, 250, 252, 0.97); --bg-card: #ffffff; --bd-card: #d4d4d8; --fg-muted: #52525b; --bg-input: #f4f4f5; }
 .pepa-hud { position: fixed; top: 12px; left: 12px; z-index: 40; display: flex; align-items: center; gap: 6px; padding: 5px; border-radius: 10px; background: var(--bg-hud); border: 1px solid var(--bd-hud); backdrop-filter: blur(10px); box-shadow: 0 8px 24px rgba(0,0,0,0.22); }
 .pepa-hud-group { display: flex; gap: 2px; background: rgba(128,128,128,0.14); padding: 2px; border-radius: 7px; }
 .pepa-hud-btn { border: none; background: transparent; color: var(--fg-hud); font-size: 12px; font-weight: 600; padding: 6px 10px; border-radius: 6px; cursor: pointer; transition: background 0.15s; white-space: nowrap; }
